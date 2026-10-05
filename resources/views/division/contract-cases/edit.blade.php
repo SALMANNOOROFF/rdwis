@@ -636,6 +636,9 @@
                 </form>
             </div>
         </div>
+        {{-- HR Policy Case File Tab Panel (Step 3) --}}
+        @include('.case-file-panel', ['case' => $case])
+
     </section>
 </div>
 
