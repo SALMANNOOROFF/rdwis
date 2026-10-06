@@ -300,6 +300,15 @@ class ContractCaseApprovalService
                 $this->recordRemark($case, $user, $remarks, 'Approved');
             }
         });
+
+        // Wire triggerJoiningForms (HR Policy 2026: transition Annex D & U from Scheduled to Draft)
+        if (config('.enabled', false)) {
+            try {
+                app(\App\Services\\FormGenerationService::class)->triggerJoiningForms($case);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning(" triggerJoiningForms failed for case CC-{$case->ctc_id}: " . $e->getMessage());
+            }
+        }
     }
 
     /**
