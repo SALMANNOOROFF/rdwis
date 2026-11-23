@@ -63,42 +63,49 @@
                             <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-4' : 'col-md-6' }} mb-1">
                                 <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-search mr-1 text-primary"></i> Search Employees</label>
                                 <input type="text" name="term" id="emp-search-term" value="{{ request('term') }}" class="form-control form-control-sm"
-                                       placeholder="Name, ID, CNIC, designation or project…" autocomplete="off" onkeyup="applyEmpFilters()" oninput="applyEmpFilters()">
-                                <small class="text-muted" style="font-size:.72rem">Type more than one word to narrow a common name — e.g. <em>muhammad areeb</em>. Order does not matter.</small>
+                                       placeholder="Name, ID, CNIC, designation or project…" autocomplete="off"
+                                       title="Type more than one word to narrow a common name, e.g. muhammad areeb. Order does not matter."
+                                       onkeyup="applyEmpFilters()" oninput="applyEmpFilters()">
                             </div>
                             @if(!empty($isGlobalHrViewer) && !empty($divisions))
                             <div class="col-md-3 mb-1">
                                 <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-sitemap mr-1 text-primary"></i> Division / Unit</label>
                                 <select name="unit_id" class="form-control form-control-sm" onchange="this.form.submit()">
-                                    <option value="all" {{ request('unit_id', 'all') == 'all' ? 'selected' : '' }}>— All Divisions & Units —</option>
+                                    <option value="all" {{ request('unit_id', 'all') == 'all' ? 'selected' : '' }}>— All Divisions —</option>
                                     @foreach($divisions as $div)
-                                        <option value="{{ $div->unt_id }}" {{ request('unit_id') == $div->unt_id ? 'selected' : '' }}>
-                                            {{ $div->unt_name }} @if(!empty($div->unt_namesh)) ({{ $div->unt_namesh }}) @endif
-                                        </option>
+                                        @php
+                                            // Prefer the short name; fall back to the full one, and never
+                                            // print both when the full name already ends in the short one.
+                                            $name  = trim((string) $div->unt_name);
+                                            $short = trim((string) ($div->unt_namesh ?? ''));
+                                            $label = $short !== '' ? $short : $name;
+                                            if ($short !== '' && $name !== '' && stripos($name, $short) === false) {
+                                                $label = $short . ' — ' . $name;
+                                            }
+                                            $label = \Illuminate\Support\Str::limit($label, 42);
+                                        @endphp
+                                        <option value="{{ $div->unt_id }}" title="{{ $name }}" {{ request('unit_id') == $div->unt_id ? 'selected' : '' }}>{{ $label }}</option>
                                     @endforeach
                                 </select>
                             </div>
                             @endif
+                            {{-- Both lists are filled from the rows actually on the page, so they
+                                 only ever offer a project or designation that exists in the
+                                 division being viewed. --}}
                             <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-3' : 'col-md-4' }} mb-1">
                                 <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-diagram-project mr-1 text-primary"></i> Project / Head</label>
-                                <select name="head_code" id="emp-filter-head" class="form-control form-control-sm" onchange="applyEmpFilters()">
-                                    <option value="all">— All Projects / Heads —</option>
-                                    @foreach(($headOptions ?? []) as $opt)
-                                        <option value="{{ $opt['code'] }}" {{ request('head_code') == $opt['code'] ? 'selected' : '' }}>{{ $opt['label'] }}</option>
-                                    @endforeach
+                                <select name="head_code" id="emp-filter-head" class="form-control form-control-sm emp-filter-select"
+                                        data-selected="{{ request('head_code') }}" onchange="applyEmpFilters()">
+                                    <option value="all">— All Projects —</option>
                                 </select>
                             </div>
-                            @if(!empty($designationOptions) && count($designationOptions))
-                            <div class="col-md-2 mb-1">
+                            <div class="col-md-2 mb-1" id="emp-desig-wrap" style="display:none;">
                                 <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-id-badge mr-1 text-primary"></i> Designation</label>
-                                <select name="designation" id="emp-filter-desig" class="form-control form-control-sm" onchange="applyEmpFilters()">
+                                <select name="designation" id="emp-filter-desig" class="form-control form-control-sm emp-filter-select"
+                                        data-selected="{{ request('designation') }}" onchange="applyEmpFilters()">
                                     <option value="all">— All —</option>
-                                    @foreach($designationOptions as $d)
-                                        <option value="{{ $d }}" {{ strtolower((string) request('designation')) === strtolower($d) ? 'selected' : '' }}>{{ $d }}</option>
-                                    @endforeach
                                 </select>
                             </div>
-                            @endif
                             <div class="col-md-12 mt-1 d-flex align-items-center justify-content-end">
                                 <span class="text-muted mr-3" id="emp-count" style="font-size:.95rem"></span>
                                 <button type="button" class="btn btn-sm btn-outline-secondary" onclick="clearEmpFilters()">
@@ -162,8 +169,11 @@
                                     data-id="{{ strtolower($emp->emp_id) }}"
                                     data-cnic="{{ strtolower((string) ($emp->emp_cnic ?? '')) }}"
                                     data-desig="{{ strtolower(trim((string) ($emp->emp_title ?: ($emp->emp_rank ?? '')))) }}"
+                                    data-desig-label="{{ trim((string) ($emp->emp_title ?: ($emp->emp_rank ?? ''))) }}"
                                     data-head="{{ strtolower((string) ($headCode ?? '')) }}"
+                                    data-head-label="{{ (string) ($headCode ?? '') }}"
                                     data-project="{{ strtolower((string) ($prjTitle ?? '')) }}"
+                                    data-project-label="{{ (string) ($prjTitle ?? '') }}"
                                     data-status="{{ strtolower($status) }}">
                                     <td class="align-middle text-center p-2 text-muted font-weight-bold row-sr-no" style="width: 45px; font-size: 0.85rem;">
                                         {{ $loop->iteration }}
@@ -385,6 +395,67 @@ function applyEmpFilters(){
     if(cnt) cnt.innerText = filtered ? (count+' of '+rows.length+' shown') : (count+' shown');
 }
 
+// Fill the Project/Head and Designation lists from the rows on the page. Built
+// this way they can only offer a value that some row actually has, so switching
+// division narrows them on its own and they never list another division's work.
+function buildEmpFilterOptions(){
+    const rows = Array.from(document.querySelectorAll('.employee-row'));
+
+    const fill = (select, items, allLabel) => {
+        if(!select) return 0;
+        const want = (select.dataset.selected || '').toLowerCase();
+        select.innerHTML = '';
+
+        const all = document.createElement('option');
+        all.value = 'all';
+        all.textContent = allLabel;
+        select.appendChild(all);
+
+        items.forEach(item => {
+            const opt = document.createElement('option');
+            opt.value = item.value;
+            opt.textContent = item.short;   // kept short so the list stays narrow
+            opt.title = item.full;          // full text on hover
+            if(item.value === want) opt.selected = true;
+            select.appendChild(opt);
+        });
+
+        return items.length;
+    };
+
+    // Project / Head: "CODE — short title", trimmed so one long project title
+    // cannot stretch the dropdown across the screen.
+    const heads = new Map();
+    rows.forEach(r => {
+        const key = r.dataset.head || '';
+        if(!key || heads.has(key)) return;
+        const code = r.dataset.headLabel || key;
+        const title = (r.dataset.projectLabel || '').trim();
+        const full = title ? (code + ' — ' + title) : code;
+        // Hard cap on the whole label: a native dropdown grows to its widest
+        // option, and some project titles run past 150 characters.
+        const short = full.length > 44 ? full.slice(0, 44).trimEnd() + '…' : full;
+        heads.set(key, { value: key, short: short, full: full });
+    });
+
+    const desigs = new Map();
+    rows.forEach(r => {
+        const key = r.dataset.desig || '';
+        if(!key || desigs.has(key)) return;
+        const label = r.dataset.desigLabel || key;
+        desigs.set(key, { value: key, short: label, full: label });
+    });
+
+    const byShort = (a, b) => a.short.localeCompare(b.short);
+
+    fill(document.getElementById('emp-filter-head'), Array.from(heads.values()).sort(byShort), '— All Projects —');
+    const nDesig = fill(document.getElementById('emp-filter-desig'), Array.from(desigs.values()).sort(byShort), '— All —');
+
+    // Most employees have no designation recorded; hide the filter when it is useless.
+    const wrap = document.getElementById('emp-desig-wrap');
+    if(wrap) wrap.style.display = nDesig > 0 ? '' : 'none';
+}
+
 function clearEmpFilters(){
     const term = document.getElementById('emp-search-term');
     if(term) term.value = '';
@@ -395,7 +466,10 @@ function clearEmpFilters(){
     applyEmpFilters();
 }
 
-document.addEventListener('DOMContentLoaded', applyEmpFilters);
+document.addEventListener('DOMContentLoaded', function(){
+    buildEmpFilterOptions();
+    applyEmpFilters();
+});
 </script>
 
 <style>
@@ -407,6 +481,7 @@ document.addEventListener('DOMContentLoaded', applyEmpFilters);
 .vertical-btn:hover{background-color:var(--rd-accent-hover)!important;}
 .shadow-hover:hover { box-shadow: inset 0 0 10px rgba(0,0,0,0.2) !important; }
 .col-eye{width:50px; min-width:50px; max-width:50px;}
+.emp-filter-select{max-width:100%; text-overflow:ellipsis;}
 </style>
 
 @endsection

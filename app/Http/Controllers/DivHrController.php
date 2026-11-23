@@ -77,35 +77,6 @@ class DivHrController extends Controller
             ->orderBy('u.unt_name')
             ->get();
 
-        // Option lists for the narrowing filters, built from the rows this user is
-        // allowed to see (before the search/designation filters are applied) so the
-        // dropdowns never offer a value that returns nothing.
-        $optionsBase = clone $q;
-        $optionRows = $optionsBase->get([
-            'hr.emps.emp_title',
-            'hr.emps.emp_rank',
-            'h.hed_code',
-            'h.hed_name',
-            'p.prj_title',
-        ]);
-
-        $headOptions = $optionRows
-            ->filter(fn ($r) => !empty($r->hed_code))
-            ->unique('hed_code')
-            ->map(fn ($r) => [
-                'code'  => $r->hed_code,
-                'label' => $r->hed_code . ' — ' . ($r->prj_title ?: ($r->hed_name ?: $r->hed_code)),
-            ])
-            ->sortBy('label')
-            ->values();
-
-        $designationOptions = $optionRows
-            ->map(fn ($r) => trim((string) ($r->emp_title ?: $r->emp_rank)))
-            ->filter(fn ($d) => $d !== '')
-            ->unique(fn ($d) => strtolower($d))
-            ->sort(fn ($a, $b) => strcasecmp($a, $b))
-            ->values();
-
         if ($request->filled('term')) {
             // Split the term on whitespace and require EVERY token to match somewhere.
             // This lets "areeb muhammad" find "Muhammad Areeb Uddin" and lets a common
@@ -307,7 +278,7 @@ class DivHrController extends Controller
         
         $canEdit = $this->checkCanEditEmployee($user);
         
-        return view('divhr.employelist', compact('employees','activeCount','previousCount', 'mode', 'lower', 'upper', 'varModeStr', 'userAuth', 'latestContracts', 'isGlobalHrViewer', 'divisions', 'canEdit', 'headOptions', 'designationOptions'));
+        return view('divhr.employelist', compact('employees','activeCount','previousCount', 'mode', 'lower', 'upper', 'varModeStr', 'userAuth', 'latestContracts', 'isGlobalHrViewer', 'divisions', 'canEdit'));
     }
 
     // Employee detail page (ID from URL)
