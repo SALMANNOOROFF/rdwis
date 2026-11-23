@@ -73,6 +73,7 @@ return new class extends Migration
         'fin.extcompenses' => ['pk' => ['ecp_id'],                'cols' => ['ecp_unt_id']],
         'fin.fund_shifts'  => ['pk' => ['fsh_id'],                'cols' => ['fsh_unt_id']],
         'fin.salorders'    => ['pk' => ['sor_id'],                'cols' => ['sor_unt_id', 'sor_effunt_id']],
+        'fin.transfers'    => ['pk' => ['trf_id'],                'cols' => ['trf_fromunt', 'trf_tount']],
         'gen.cases'        => ['pk' => ['gcs_id'],                'cols' => ['gcs_unt_id']],
         'hr.applicants'    => ['pk' => ['apl_id'],                'cols' => ['apl_unt_id']],
         'hr.attendance'    => ['pk' => ['att_id'],                'cols' => ['att_unt_id']],
@@ -123,6 +124,11 @@ return new class extends Migration
         'fin.sharesalloc'           => ['sha_hed_id'],
         'fin.sharesinstall'         => ['shi_hed_id'],
         'fin.subheads'              => ['sbh_hed_id'],
+        // Carries a head's allocation ('FI'/Project Funding) and MTSS share
+        // ('FO'/MTSS Share). Missing from this list originally, which left the
+        // merged projects' funding rows pointing at the retired ids, so every
+        // screen reported their allocation and shares as zero.
+        'fin.transfers'             => ['trf_tohed', 'trf_fromhed'],
         'fin.subheads_zzz'          => ['sbh_hed_id'],
         'hr.contractplans'          => ['cpn_hed_id'],
         'hr.contracts'              => ['ctr_hed_id'],

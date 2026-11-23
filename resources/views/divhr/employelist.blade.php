@@ -60,13 +60,15 @@
                         <input type="hidden" name="mode" value="{{ $mode }}">
                         <input type="hidden" name="status" value="{{ request('status','Current') }}">
                         <div class="row align-items-end">
-                            <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-4' : 'col-md-5' }} mb-1">
-                                <label class="small text-muted mb-0 font-weight-bold">Search Employees</label>
-                                <input type="text" name="term" value="{{ request('term') }}" class="form-control form-control-sm" placeholder="Name or ID..." onkeyup="applyEmpFilters()">
+                            <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-4' : 'col-md-6' }} mb-1">
+                                <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-search mr-1 text-primary"></i> Search Employees</label>
+                                <input type="text" name="term" id="emp-search-term" value="{{ request('term') }}" class="form-control form-control-sm"
+                                       placeholder="Name, ID, CNIC, designation or project…" autocomplete="off" onkeyup="applyEmpFilters()" oninput="applyEmpFilters()">
+                                <small class="text-muted" style="font-size:.72rem">Type more than one word to narrow a common name — e.g. <em>muhammad areeb</em>. Order does not matter.</small>
                             </div>
                             @if(!empty($isGlobalHrViewer) && !empty($divisions))
-                            <div class="col-md-4 mb-1">
-                                <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-sitemap mr-1 text-primary"></i> Filter Division / Unit</label>
+                            <div class="col-md-3 mb-1">
+                                <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-sitemap mr-1 text-primary"></i> Division / Unit</label>
                                 <select name="unit_id" class="form-control form-control-sm" onchange="this.form.submit()">
                                     <option value="all" {{ request('unit_id', 'all') == 'all' ? 'selected' : '' }}>— All Divisions & Units —</option>
                                     @foreach($divisions as $div)
@@ -77,8 +79,31 @@
                                 </select>
                             </div>
                             @endif
-                            <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-4' : 'col-md-7' }} mb-1 text-right">
-                                <span class="text-muted" id="emp-count" style="font-size:.95rem"></span>
+                            <div class="{{ !empty($isGlobalHrViewer) ? 'col-md-3' : 'col-md-4' }} mb-1">
+                                <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-diagram-project mr-1 text-primary"></i> Project / Head</label>
+                                <select name="head_code" id="emp-filter-head" class="form-control form-control-sm" onchange="applyEmpFilters()">
+                                    <option value="all">— All Projects / Heads —</option>
+                                    @foreach(($headOptions ?? []) as $opt)
+                                        <option value="{{ $opt['code'] }}" {{ request('head_code') == $opt['code'] ? 'selected' : '' }}>{{ $opt['label'] }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            @if(!empty($designationOptions) && count($designationOptions))
+                            <div class="col-md-2 mb-1">
+                                <label class="small text-muted mb-0 font-weight-bold"><i class="fas fa-id-badge mr-1 text-primary"></i> Designation</label>
+                                <select name="designation" id="emp-filter-desig" class="form-control form-control-sm" onchange="applyEmpFilters()">
+                                    <option value="all">— All —</option>
+                                    @foreach($designationOptions as $d)
+                                        <option value="{{ $d }}" {{ strtolower((string) request('designation')) === strtolower($d) ? 'selected' : '' }}>{{ $d }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            @endif
+                            <div class="col-md-12 mt-1 d-flex align-items-center justify-content-end">
+                                <span class="text-muted mr-3" id="emp-count" style="font-size:.95rem"></span>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="clearEmpFilters()">
+                                    <i class="fas fa-times mr-1"></i> Clear Filters
+                                </button>
                             </div>
                         </div>
                     </form>
@@ -135,6 +160,10 @@
                                 <tr class="employee-row"
                                     data-name="{{ strtolower($emp->emp_name) }}"
                                     data-id="{{ strtolower($emp->emp_id) }}"
+                                    data-cnic="{{ strtolower((string) ($emp->emp_cnic ?? '')) }}"
+                                    data-desig="{{ strtolower(trim((string) ($emp->emp_title ?: ($emp->emp_rank ?? '')))) }}"
+                                    data-head="{{ strtolower((string) ($headCode ?? '')) }}"
+                                    data-project="{{ strtolower((string) ($prjTitle ?? '')) }}"
                                     data-status="{{ strtolower($status) }}">
                                     <td class="align-middle text-center p-2 text-muted font-weight-bold row-sr-no" style="width: 45px; font-size: 0.85rem;">
                                         {{ $loop->iteration }}
@@ -294,6 +323,12 @@
                                     </td>
                                 </tr>
                                 @endforelse
+                                <tr id="emp-no-match" style="display:none;">
+                                    <td colspan="{{ request('status','Current')==='Previous' ? 9 : 8 }}" class="text-center py-5 text-muted">
+                                        <i class="fas fa-filter fa-3x mb-3 d-block text-gray-300"></i>
+                                        No employee matches the current filters.
+                                    </td>
+                                </tr>
                             </tbody>
                         </table>
                     </div>
@@ -305,15 +340,33 @@
 
 <script>
 function applyEmpFilters(){
-    const term = (document.querySelector('input[name="term"]')?.value || '').toLowerCase();
+    const termRaw = (document.getElementById('emp-search-term')?.value || '').toLowerCase().trim();
+    // Every whitespace-separated word must match somewhere in the row, so a common
+    // first name can be narrowed by adding a surname, CNIC fragment or project.
+    const tokens = termRaw ? termRaw.split(/\s+/).filter(Boolean) : [];
+
+    const headFilter  = (document.getElementById('emp-filter-head')?.value || 'all').toLowerCase();
+    const desigFilter = (document.getElementById('emp-filter-desig')?.value || 'all').toLowerCase();
+
     const rows = document.querySelectorAll('.employee-row');
     let count = 0;
     let visibleIndex = 1;
+
     rows.forEach(r=>{
-        const name = r.dataset.name || '';
-        const id = r.dataset.id || '';
-        let show = true;
-        if(term && !(name.includes(term) || id.includes(term))) show = false;
+        const haystack = [
+            r.dataset.name,
+            r.dataset.id,
+            r.dataset.cnic,
+            r.dataset.desig,
+            r.dataset.head,
+            r.dataset.project
+        ].filter(Boolean).join(' ');
+
+        let show = tokens.every(t => haystack.includes(t));
+
+        if(show && headFilter !== 'all' && (r.dataset.head || '') !== headFilter) show = false;
+        if(show && desigFilter !== 'all' && (r.dataset.desig || '') !== desigFilter) show = false;
+
         r.style.display = show ? 'table-row' : 'none';
         if(show) {
             const srCell = r.querySelector('.row-sr-no');
@@ -321,11 +374,27 @@ function applyEmpFilters(){
             count++;
         }
     });
+
+    const noMatch = document.getElementById('emp-no-match');
+    if(noMatch) noMatch.style.display = (rows.length > 0 && count === 0) ? 'table-row' : 'none';
+
+    const filtered = tokens.length > 0 || headFilter !== 'all' || desigFilter !== 'all';
     const head = document.getElementById('page-heading');
     const cnt = document.getElementById('emp-count');
     if(head) head.innerHTML = '<i class="fas fa-users mr-1"></i> Division Employees ('+count+')';
-    if(cnt) cnt.innerText = count+' shown';
+    if(cnt) cnt.innerText = filtered ? (count+' of '+rows.length+' shown') : (count+' shown');
 }
+
+function clearEmpFilters(){
+    const term = document.getElementById('emp-search-term');
+    if(term) term.value = '';
+    const headSel = document.getElementById('emp-filter-head');
+    if(headSel) headSel.value = 'all';
+    const desigSel = document.getElementById('emp-filter-desig');
+    if(desigSel) desigSel.value = 'all';
+    applyEmpFilters();
+}
+
 document.addEventListener('DOMContentLoaded', applyEmpFilters);
 </script>
 

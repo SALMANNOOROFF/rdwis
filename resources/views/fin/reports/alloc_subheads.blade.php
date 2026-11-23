@@ -74,6 +74,10 @@
                 </div>
             </div>
             <button type="button" class="btn print" onclick="window.print()"><i class="fas fa-print"></i> Print / PDF</button>
+            <a class="btn" style="text-decoration:none; color:#166534; border-color:#86efac; background:#f0fdf4; font-weight:700;"
+               href="{{ route('fin.reports.export', array_merge(request()->only(['unit_id', 'project_id']), ['type' => 'alloc_subhead_status'])) }}">
+                <i class="fas fa-file-excel"></i> Export Excel
+            </a>
             <button type="button" class="btn" onclick="window.close()">Close</button>
         </div>
     </div>

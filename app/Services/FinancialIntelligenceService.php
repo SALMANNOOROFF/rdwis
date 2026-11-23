@@ -117,6 +117,89 @@ class FinancialIntelligenceService
     }
 
     /**
+     * Allocation (Project Funding) and MTSS Share for one or more heads.
+     *
+     * fin.transfers is the current source: opening an account writes one 'FI /
+     * Project Funding' row and one 'FO / MTSS Share' row. Accounts carried over
+     * from the legacy system never got those rows — their figures live only in
+     * fin.commitments, referenced by fin.sharesalloc.sha_ficmt_id (allocation)
+     * and sha_focmt_id (MTSS share, stored as a negative fund-out). Those heads
+     * reported zero allocation and zero shares on every screen and report.
+     *
+     * Where a head has no transfer rows at all we therefore fall back to the
+     * commitments. For every head that has both sources the two agree, so this
+     * changes nothing for accounts opened through the application.
+     *
+     * @param  array<int|string>  $headIds
+     * @return array<int, array{allocation: float, mtss_share: float}>
+     */
+    public function allocationAndMtssForHeads(array $headIds): array
+    {
+        $headIds = array_values(array_unique(array_filter(array_map('intval', $headIds))));
+
+        if (empty($headIds)) {
+            return [];
+        }
+
+        $allocByHead = [];
+        foreach (
+            DB::table('fin.transfers')
+                ->where('trf_type', 'FI')
+                ->where('trf_title', 'Project Funding')
+                ->whereIn('trf_tohed', $headIds)
+                ->groupBy('trf_tohed')
+                ->selectRaw('trf_tohed as hed, SUM(trf_amount) as amt')
+                ->get() as $row
+        ) {
+            $allocByHead[(int) $row->hed] = (float) $row->amt;
+        }
+
+        $mtssByHead = [];
+        foreach (
+            DB::table('fin.transfers')
+                ->where('trf_type', 'FO')
+                ->where('trf_title', 'MTSS Share')
+                ->whereIn('trf_fromhed', $headIds)
+                ->groupBy('trf_fromhed')
+                ->selectRaw('trf_fromhed as hed, SUM(trf_amount) as amt')
+                ->get() as $row
+        ) {
+            $mtssByHead[(int) $row->hed] = (float) $row->amt;
+        }
+
+        $legacyByHead = [];
+        foreach (
+            DB::table('fin.sharesalloc as sa')
+                ->leftJoin('fin.commitments as c1', 'sa.sha_ficmt_id', '=', 'c1.cmt_id')
+                ->leftJoin('fin.commitments as c2', 'sa.sha_focmt_id', '=', 'c2.cmt_id')
+                ->whereIn('sa.sha_hed_id', $headIds)
+                ->select('sa.sha_hed_id as hed', 'c1.cmt_amount as alloc', 'c2.cmt_amount as mtss')
+                ->get() as $row
+        ) {
+            $legacyByHead[(int) $row->hed] = $row;
+        }
+
+        $result = [];
+        foreach ($headIds as $id) {
+            $allocation = $allocByHead[$id] ?? 0.0;
+            $mtssShare  = $mtssByHead[$id] ?? 0.0;
+
+            if ($allocation == 0.0 && $mtssShare == 0.0 && isset($legacyByHead[$id])) {
+                $allocation = (float) ($legacyByHead[$id]->alloc ?? 0);
+                // The fund-out commitment is stored negative.
+                $mtssShare = -1 * (float) ($legacyByHead[$id]->mtss ?? 0);
+            }
+
+            $result[$id] = [
+                'allocation' => $allocation,
+                'mtss_share' => $mtssShare,
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
      * Get the full financial status of a head (Project)
      */
     public function getHeadStatus($headId)
@@ -131,25 +214,16 @@ class FinancialIntelligenceService
         $status['trans_type'] = $head->hed_transtype ?? 1;
         $status['hed_prj_id'] = $head->hed_prj_id ?? 0;
 
-        // 2. Allocation (Project Funding) - trf_type 'FI' = Fund In
-        $allocation = DB::table('fin.transfers')
-            ->where('trf_type', 'FI')
-            ->where('trf_title', 'Project Funding')
-            ->where('trf_tohed', $headId)
-            ->sum('trf_amount');
-        
-        $status['allocation'] = (float) $allocation;
+        // 2. & 3. Allocation (Project Funding) and MTSS Share.
+        // Read through the shared helper so heads carried over from the legacy
+        // system — which hold these figures as commitments, not transfers — are
+        // not reported as zero.
+        $funding = $this->allocationAndMtssForHeads([$headId])[(int) $headId]
+            ?? ['allocation' => 0.0, 'mtss_share' => 0.0];
 
-        // 3. MTSS & Shares
-        // MTSS Share = trf_type 'FO' = Fund Out
-        $mtssShare = DB::table('fin.transfers')
-            ->where('trf_type', 'FO')
-            ->where('trf_title', 'MTSS Share')
-            ->where('trf_fromhed', $headId)
-            ->sum('trf_amount');
-        
-        $status['mtss_share'] = (float) $mtssShare;
-        
+        $status['allocation'] = $funding['allocation'];
+        $status['mtss_share'] = $funding['mtss_share'];
+
         $shares = DB::table('fin.sharesalloc')
             ->where('sha_hed_id', $headId)
             ->first();

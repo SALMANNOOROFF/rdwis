@@ -569,7 +569,10 @@
             to_old_val: 'To Old Balance',
             to_new_val: 'To New Balance',
             status: 'Status'
-        }
+        },
+        // Subhead columns depend on the data (Equipment / HR / Misc / VRC / …),
+        // so this layout is supplied by the controller rather than hard-coded.
+        alloc_subhead_status: @json($allocSubheadColumns ?? [])
     };
 
     // Global column styling mapping for table generation
@@ -693,8 +696,35 @@
         last_shift_amount: { label: 'Last Shift Amount', class: 'text-right' },
         last_shift_date: { label: 'Last Shift Date', class: 'text-muted' },
         balance_before: { label: 'Before Balance', class: 'text-right text-muted' },
-        balance_after: { label: 'After Balance', class: 'text-right font-weight-bold text-success' }
+        balance_after: { label: 'After Balance', class: 'text-right font-weight-bold text-success' },
+        code: { label: 'Code', class: 'text-cyan font-weight-bold' }
     };
+
+    // Styling for the data-driven subhead columns of "Allocations and Subhead Statuses".
+    @php
+        $subheadMeta = [];
+        foreach (($allocSubheadColumns ?? []) as $key => $label) {
+            if (!str_starts_with($key, 'sub_')) {
+                continue;
+            }
+            $class = 'text-right';
+            if (str_ends_with($key, '_bal')) {
+                $class .= ' font-weight-bold text-info';
+            } elseif (str_ends_with($key, '_exp')) {
+                $class .= ' text-danger';
+            }
+            $subheadMeta[$key] = ['label' => $label, 'class' => $class];
+        }
+    @endphp
+    Object.assign(columnMeta, @json($subheadMeta));
+
+    // Columns rendered as money in the on-screen table.
+    const MONEY_COLUMNS = ['price', 'total_value', 'approved_budget', 'allocation', 'spent_prj', 'spent_cf', 'total_spent', 'remaining', 'commitments', 'in_process', 'commitment', 'sha_cf', 'sha_pcc', 'sha_prj', 'sha_prj_sal', 'sha_prj_pur', 'sbh_alloc', 'cf_share', 'cf_received', 'cf_expenditure', 'cf_balance', 'cf_commitments', 'cf_in_process', 'cf_available', 'trn_amount1', 'trn_amount2', 'trn_tax1', 'trn_balance', 'amount', 'from_old_val', 'from_new_val', 'to_old_val', 'to_new_val', 'pcs_price', 'pcs_intprice', 'pcs_midprice', 'received', 'expenditure', 'balance', 'available', 'mtss_share', 'csrf_share', 'equipment_share', 'rdw_share', 'hr_share', 'misc_share'];
+
+    function isMoneyColumn(col) {
+        // sub_* are the data-driven subhead allocation/expenditure/balance columns.
+        return MONEY_COLUMNS.includes(col) || col.startsWith('sub_');
+    }
 
     // Asset status options
     const assetStatuses = [
@@ -785,6 +815,8 @@
             // Mapped to Project Head Status (Has project filter option)
             $('#project-filter-container').removeClass('d-none');
         } else if (reportType === 'proj_shares_status') {
+            $('#project-filter-container').removeClass('d-none');
+        } else if (reportType === 'alloc_subhead_status') {
             $('#project-filter-container').removeClass('d-none');
         } else if (reportType === 'subheads_status') {
             $('#project-filter-container').removeClass('d-none');
@@ -1077,7 +1109,7 @@
                     let val = row[col];
 
                     // Formatting adjustments
-                    if (['price', 'total_value', 'approved_budget', 'allocation', 'spent_prj', 'spent_cf', 'total_spent', 'remaining', 'commitments', 'in_process', 'commitment', 'sha_cf', 'sha_pcc', 'sha_prj', 'sha_prj_sal', 'sha_prj_pur', 'sbh_alloc', 'cf_share', 'cf_received', 'cf_expenditure', 'cf_balance', 'cf_commitments', 'cf_in_process', 'cf_available', 'trn_amount1', 'trn_amount2', 'trn_tax1', 'trn_balance', 'amount', 'from_old_val', 'from_new_val', 'to_old_val', 'to_new_val', 'pcs_price', 'pcs_intprice', 'pcs_midprice', 'received', 'expenditure', 'cf_expenditure', 'balance', 'available', 'csrf_share', 'equipment_share', 'rdw_share', 'hr_share', 'misc_share'].includes(col)) {
+                    if (isMoneyColumn(col)) {
                         val = formatMoney(val);
                     } else if (['status', 'pcs_status', 'acc_status', 'emp_status'].includes(col)) {
                         val = `<span class="badge badge-secondary px-2.5 py-1" style="background: rgba(0, 191, 255, 0.12); border: 1px solid rgba(0, 191, 255, 0.35); color: #00BFFF; border-radius: 20px;">${val}</span>`;

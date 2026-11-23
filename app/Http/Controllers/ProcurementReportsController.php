@@ -520,19 +520,16 @@ class ProcurementReportsController extends Controller
             if ($limit) $query->limit($limit);
 
             $heads = $query->orderBy('h.hed_id', 'desc')->get();
+
+            // One lookup for all heads, with the legacy-commitment fallback so
+            // accounts without transfer rows do not report zero allocation.
+            $funding = app(\App\Services\FinancialIntelligenceService::class)
+                ->allocationAndMtssForHeads($heads->pluck('hed_id')->all());
+
             $results = [];
             foreach ($heads as $h) {
-                $allocation = DB::table('fin.transfers')
-                    ->where('trf_type', 'FI')
-                    ->where('trf_title', 'Project Funding')
-                    ->where('trf_tohed', $h->hed_id)
-                    ->sum('trf_amount');
-
-                $mtss_share = DB::table('fin.transfers')
-                    ->where('trf_type', 'FO')
-                    ->where('trf_title', 'MTSS Share')
-                    ->where('trf_fromhed', $h->hed_id)
-                    ->sum('trf_amount');
+                $allocation = $funding[(int) $h->hed_id]['allocation'] ?? 0.0;
+                $mtss_share = $funding[(int) $h->hed_id]['mtss_share'] ?? 0.0;
 
                 $results[] = [
                     'hed_code'        => $h->hed_code,

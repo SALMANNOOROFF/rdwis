@@ -88,7 +88,11 @@ class FinanceReportsController extends Controller
             'remarks' => 'Remarks'
         ];
 
-        return view('fin.reports', compact('projects', 'units', 'columns', 'firms'));
+        // Column layout for "Allocations and Subhead Statuses" — the subhead columns
+        // come from the data, so the view cannot hard-code them.
+        $allocSubheadColumns = self::allocSubheadColumns(self::allocSubheadNames());
+
+        return view('fin.reports', compact('projects', 'units', 'columns', 'firms', 'allocSubheadColumns'));
     }
 
     /**
@@ -130,7 +134,9 @@ class FinanceReportsController extends Controller
             'Expires' => '0'
         ];
         
-        $callback = function() use ($request) {
+        // $type must be captured too: the per-report number formatting below reads it,
+        // and without it every export fell through to the generic "Rs ..." branch.
+        $callback = function() use ($request, $type) {
             $file = fopen('php://output', 'w');
             
             // Add UTF-8 BOM to ensure Excel opens with correct encoding (Urdu and special chars)
@@ -433,10 +439,30 @@ class FinanceReportsController extends Controller
                 'file_path' => 'File Path'
             ];
             
-            if (empty($selectedCols)) {
-                $selectedCols = array_keys($allColumnsMap);
+            // The subhead columns are data-driven, so they are not in the static map above.
+            if ($type === 'alloc_subhead_status') {
+                $allColumnsMap = self::allocSubheadColumns(self::allocSubheadNames()) + $allColumnsMap;
             }
-            
+
+            if (empty($selectedCols)) {
+                // No explicit column pick (e.g. the Export Excel button on a print
+                // sheet): use the columns this report actually returns, in order,
+                // instead of every key in the map — which produced a mostly empty
+                // sheet hundreds of columns wide.
+                $first = is_array($data) ? reset($data) : null;
+                $dataCols = is_array($first) ? array_keys($first) : (is_object($first) ? array_keys(get_object_vars($first)) : []);
+                $dataCols = array_values(array_filter($dataCols, fn ($c) => isset($allColumnsMap[$c])));
+
+                $selectedCols = !empty($dataCols) ? $dataCols : array_keys($allColumnsMap);
+            }
+
+            $moneyCols = ['price', 'total_value', 'approved_budget', 'allocation', 'spent_prj', 'spent_cf', 'total_spent', 'remaining', 'commitments', 'in_process', 'commitment', 'sha_cf', 'sha_pcc', 'sha_prj', 'sha_prj_sal', 'sha_prj_pur', 'sbh_alloc', 'cf_share', 'cf_received', 'cf_expenditure', 'cf_balance', 'cf_commitments', 'cf_in_process', 'cf_available', 'trn_amount1', 'trn_amount2', 'trn_tax1', 'trn_balance', 'amount', 'from_old_val', 'from_new_val', 'to_old_val', 'to_new_val', 'pcs_price', 'pcs_intprice', 'pcs_midprice', 'received', 'expenditure', 'balance', 'available', 'mtss_share', 'nrdi_share', 'expended', 'balance_with_mtss', 'csrf_share', 'equipment_share', 'rdw_share', 'hr_share', 'misc_share'];
+            foreach (array_keys($allColumnsMap) as $mapCol) {
+                if (str_starts_with($mapCol, 'sub_')) {
+                    $moneyCols[] = $mapCol;
+                }
+            }
+
             // Build CSV Headers
             $csvHeaders = [];
             foreach ($selectedCols as $col) {
@@ -452,15 +478,13 @@ class FinanceReportsController extends Controller
                 foreach ($selectedCols as $col) {
                     $val = is_array($row) ? ($row[$col] ?? '') : ($row->$col ?? '');
                     
-                    // Format monetary amounts if outputting raw numeric prices
-                    if ($type === 'monthly_return') {
-                        if (is_numeric($val) && in_array($col, ['allocation', 'mtss_share', 'nrdi_share', 'received', 'expended', 'balance_with_mtss'], true)) {
-                            $val = number_format((float)$val, 2);
-                        }
-                    } elseif (in_array($col, ['price', 'total_value', 'approved_budget', 'allocation', 'spent_prj', 'spent_cf', 'total_spent', 'remaining', 'commitments', 'in_process', 'commitment', 'sha_cf', 'sha_pcc', 'sha_prj', 'sha_prj_sal', 'sha_prj_pur', 'sbh_alloc', 'cf_share', 'cf_received', 'cf_expenditure', 'cf_balance', 'cf_commitments', 'cf_in_process', 'cf_available', 'trn_amount1', 'trn_amount2', 'trn_tax1', 'trn_balance', 'amount', 'from_old_val', 'from_new_val', 'to_old_val', 'to_new_val', 'pcs_price', 'pcs_intprice', 'pcs_midprice', 'received', 'expenditure', 'cf_expenditure', 'balance', 'available', 'csrf_share', 'equipment_share', 'rdw_share', 'hr_share', 'misc_share'], true)) {
-                        $val = 'Rs ' . number_format((float)$val, 0);
+                    // Money columns are written as plain numbers, not "Rs 1,234" text,
+                    // so the downloaded sheet can be sorted, summed and edited in Excel.
+                    // The column headers already carry the unit.
+                    if (is_numeric($val) && in_array($col, $moneyCols, true)) {
+                        $val = round((float) $val, 2);
                     }
-                    
+
                     $csvRow[] = $val;
                 }
                 fputcsv($file, $csvRow);
@@ -819,22 +843,16 @@ class FinanceReportsController extends Controller
             }
 
             $heads = $query->orderBy('sa.sha_id', 'desc')->get();
+
+            // One lookup for all heads, with the legacy-commitment fallback so
+            // accounts without transfer rows do not report zero allocation.
+            $funding = $this->finService->allocationAndMtssForHeads($heads->pluck('hed_id')->all());
+
             $results = [];
             foreach ($heads as $h) {
-                // Total Allocation (Project Funding)
-                $allocation = DB::table('fin.transfers')
-                    ->where('trf_type', 'FI')
-                    ->where('trf_title', 'Project Funding')
-                    ->where('trf_tohed', $h->hed_id)
-                    ->sum('trf_amount');
-                
-                // MTSS Share
-                $mtss_share = DB::table('fin.transfers')
-                    ->where('trf_type', 'FO')
-                    ->where('trf_title', 'MTSS Share')
-                    ->where('trf_fromhed', $h->hed_id)
-                    ->sum('trf_amount');
-                
+                $allocation = $funding[(int) $h->hed_id]['allocation'] ?? 0.0;
+                $mtss_share = $funding[(int) $h->hed_id]['mtss_share'] ?? 0.0;
+
                 $results[] = [
                     'id' => $h->id,
                     'head_code' => $h->head_code,
@@ -849,6 +867,41 @@ class FinanceReportsController extends Controller
                     'misc_share' => (float)($h->misc_share ?? 0)
                 ];
             }
+            return $results;
+
+        } elseif ($type === 'alloc_subhead_status') {
+            // This report type was offered in the UI but had no backend branch, so
+            // "Generate Report" returned nothing and "Export Excel" had no columns to
+            // write — only the print sheet worked. It now shares the print sheet's data.
+            $dataset = $this->buildAllocSubheadsDataset($request);
+
+            $results = [];
+            foreach ($dataset['rows'] as $row) {
+                $flat = [
+                    'division'   => $row['division'],
+                    'project'    => $row['project'],
+                    'code'       => $row['code'],
+                    'allocation' => (float) $row['allocation'],
+                    'mtss_share' => (float) $row['mtss'],
+                    'rdw_share'  => (float) $row['nrdi'],
+                ];
+
+                foreach ($dataset['subheadNames'] as $name) {
+                    $slug = self::subheadSlug($name);
+                    $sub = $row['subheads'][$name] ?? ['allocated' => 0.0, 'expenditure' => 0.0, 'balance' => 0.0];
+                    $flat['sub_' . $slug . '_alloc'] = (float) $sub['allocated'];
+                    $flat['sub_' . $slug . '_exp']   = (float) $sub['expenditure'];
+                    $flat['sub_' . $slug . '_bal']   = (float) $sub['balance'];
+                }
+
+                $flat['balance'] = (float) $row['balance'];
+                $results[] = $flat;
+
+                if ($limit && count($results) >= $limit) {
+                    break;
+                }
+            }
+
             return $results;
 
         } elseif ($type === 'accounts_status') {
@@ -1719,6 +1772,28 @@ class FinanceReportsController extends Controller
             return redirect()->route('login');
         }
 
+        $dataset = $this->buildAllocSubheadsDataset($request);
+
+        return view('fin.reports.alloc_subheads', [
+            'rows'         => $dataset['rows'],
+            'subheadNames' => $dataset['subheadNames'],
+            'totals'       => $dataset['totals'],
+            'unitName'     => $dataset['unitName'],
+            'generatedAt'  => now(),
+        ]);
+    }
+
+    /**
+     * Allocation, MTSS/RDW share and per-subhead allocation / expenditure / balance
+     * for every project head the current user may see.
+     *
+     * Shared by the printable sheet, the on-screen "Allocations and Subhead Statuses"
+     * report and its Excel export, so all three always show the same figures.
+     */
+    private function buildAllocSubheadsDataset(Request $request): array
+    {
+        $user = Auth::user();
+
         $userArea = strtolower(trim((string) ($user->acc_untarea ?? '')));
         $isHqUser = in_array($userArea, ['rdw', 'hqs', 'nrdi', 'rdwprj', 'prjrdw', 'it', 'fin'], true);
 
@@ -1763,22 +1838,9 @@ class FinanceReportsController extends Controller
         $heads = $query->orderBy('u.unt_name')->orderBy('p.prj_code')->get();
         $headIds = $heads->pluck('hed_id')->map(fn ($id) => (int) $id)->all();
 
-        // ---- Allocation & MTSS share (same source as the other finance reports) ----
-        $allocByHead = empty($headIds) ? collect() : DB::table('fin.transfers')
-            ->where('trf_type', 'FI')
-            ->where('trf_title', 'Project Funding')
-            ->whereIn('trf_tohed', $headIds)
-            ->groupBy('trf_tohed')
-            ->selectRaw('trf_tohed as hed, SUM(trf_amount) as amt')
-            ->pluck('amt', 'hed');
-
-        $mtssByHead = empty($headIds) ? collect() : DB::table('fin.transfers')
-            ->where('trf_type', 'FO')
-            ->where('trf_title', 'MTSS Share')
-            ->whereIn('trf_fromhed', $headIds)
-            ->groupBy('trf_fromhed')
-            ->selectRaw('trf_fromhed as hed, SUM(trf_amount) as amt')
-            ->pluck('amt', 'hed');
+        // ---- Allocation & MTSS share (same source as the other finance reports,
+        // including the fallback for heads that have no transfer rows) ----
+        $funding = $this->finService->allocationAndMtssForHeads($headIds);
 
         // ---- Subhead allocations ----
         $subAllocRows = empty($headIds) ? collect() : DB::table('fin.subheads')
@@ -1854,8 +1916,8 @@ class FinanceReportsController extends Controller
 
         foreach ($heads as $h) {
             $hedId = (int) $h->hed_id;
-            $allocation = (float) ($allocByHead[$hedId] ?? 0);
-            $mtss = (float) ($mtssByHead[$hedId] ?? 0);
+            $allocation = (float) ($funding[$hedId]['allocation'] ?? 0);
+            $mtss = (float) ($funding[$hedId]['mtss_share'] ?? 0);
             $nrdi = $allocation - $mtss;
 
             $subs = [];
@@ -1894,12 +1956,72 @@ class FinanceReportsController extends Controller
             $unitName = (string) DB::table('cen.units')->where('unt_id', (int) $unitId)->value('unt_name');
         }
 
-        return view('fin.reports.alloc_subheads', [
+        return [
             'rows'         => $rows,
             'subheadNames' => $subheadNames,
             'totals'       => $totals,
             'unitName'     => $unitName,
-            'generatedAt'  => now(),
-        ]);
+        ];
+    }
+
+    /**
+     * Column key => label map for the "Allocations and Subhead Statuses" report.
+     *
+     * The subhead columns are data-driven (Equipment, HR, Misc, VRC, …), so the
+     * report table, the column picker and the CSV export all read the layout from
+     * here instead of each keeping their own hard-coded list.
+     */
+    public static function allocSubheadColumns(array $subheadNames = []): array
+    {
+        $columns = [
+            'division'   => 'Division',
+            'project'    => 'Project / Head',
+            'code'       => 'Code',
+            'allocation' => 'Allocation',
+            'mtss_share' => 'MTSS Share',
+            'rdw_share'  => 'RDW Share',
+        ];
+
+        foreach ($subheadNames as $name) {
+            $slug = self::subheadSlug($name);
+            $columns['sub_' . $slug . '_alloc'] = $name . ': Allocated';
+            $columns['sub_' . $slug . '_exp']   = $name . ': Expenditure';
+            $columns['sub_' . $slug . '_bal']   = $name . ': Balance';
+        }
+
+        $columns['balance'] = 'Total Balance';
+
+        return $columns;
+    }
+
+    /**
+     * Distinct subhead names in use, in the same order the report prints them.
+     */
+    public static function allocSubheadNames(): array
+    {
+        $names = DB::table('fin.subheads')
+            ->whereNotNull('sbh_name')
+            ->distinct()
+            ->pluck('sbh_name')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter(fn ($n) => $n !== '')
+            ->unique()
+            ->values()
+            ->all();
+
+        usort($names, function ($a, $b) {
+            if ($a === 'Misc') return 1;
+            if ($b === 'Misc') return -1;
+            return strcasecmp($a, $b);
+        });
+
+        return $names;
+    }
+
+    private static function subheadSlug(string $name): string
+    {
+        $slug = strtolower(preg_replace('/[^A-Za-z0-9]+/', '_', trim($name)));
+
+        return trim($slug, '_') ?: 'subhead';
     }
 }
