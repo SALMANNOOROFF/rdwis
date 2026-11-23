@@ -115,6 +115,8 @@
     </div>
     <div>
         <button class="btn-print" onclick="window.print()">Print Official Sheet</button>
+        <a class="btn-print" style="background:#15803d; text-decoration:none; display:inline-block; margin-left:8px;"
+           href="{{ route('fin.reports.export', array_merge(request()->only(['unit_id', 'project_id']), ['type' => 'csrf_status'])) }}">Export Excel</a>
     </div>
 </div>
 

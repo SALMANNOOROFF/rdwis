@@ -125,6 +125,8 @@
     </div>
     <div>
         <button class="btn-print" onclick="window.print()">Print Official Return</button>
+        <a class="btn-print" style="background:#15803d; text-decoration:none; display:inline-block; margin-left:8px;"
+           href="{{ route('fin.reports.export', array_merge(request()->only(['unit_id', 'project_id', 'month', 'start_date', 'end_date']), ['type' => 'monthly_return'])) }}">Export Excel</a>
     </div>
 </div>
 

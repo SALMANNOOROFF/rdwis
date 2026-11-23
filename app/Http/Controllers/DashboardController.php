@@ -376,18 +376,13 @@ class DashboardController extends Controller
         $headIds = $heads->pluck('hed_id')->toArray();
         $prjIds = $heads->pluck('hed_prj_id')->unique()->toArray();
 
-        // 1. Allocations & MTSS
-        $allocations = (float) DB::table('fin.transfers')
-            ->where('trf_type', 'FI')
-            ->where('trf_title', 'Project Funding')
-            ->whereIn('trf_tohed', $headIds)
-            ->sum('trf_amount');
+        // 1. Allocations & MTSS — via the service so heads whose figures only exist
+        // as legacy commitments are counted instead of silently adding zero.
+        $funding = app(\App\Services\FinancialIntelligenceService::class)
+            ->allocationAndMtssForHeads($headIds);
 
-        $mtss = (float) DB::table('fin.transfers')
-            ->where('trf_type', 'FO')
-            ->where('trf_title', 'MTSS Share')
-            ->whereIn('trf_fromhed', $headIds)
-            ->sum('trf_amount');
+        $allocations = (float) array_sum(array_column($funding, 'allocation'));
+        $mtss = (float) array_sum(array_column($funding, 'mtss_share'));
 
         $mtssReceived = (float) DB::table('fin.sharesinstall as si')
             ->join('fin.transactions as t', 't.trn_id', '=', 'si.shi_fotrn_id')

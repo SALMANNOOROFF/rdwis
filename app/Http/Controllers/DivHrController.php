@@ -77,13 +77,79 @@ class DivHrController extends Controller
             ->orderBy('u.unt_name')
             ->get();
 
+        // Option lists for the narrowing filters, built from the rows this user is
+        // allowed to see (before the search/designation filters are applied) so the
+        // dropdowns never offer a value that returns nothing.
+        $optionsBase = clone $q;
+        $optionRows = $optionsBase->get([
+            'hr.emps.emp_title',
+            'hr.emps.emp_rank',
+            'h.hed_code',
+            'h.hed_name',
+            'p.prj_title',
+        ]);
+
+        $headOptions = $optionRows
+            ->filter(fn ($r) => !empty($r->hed_code))
+            ->unique('hed_code')
+            ->map(fn ($r) => [
+                'code'  => $r->hed_code,
+                'label' => $r->hed_code . ' — ' . ($r->prj_title ?: ($r->hed_name ?: $r->hed_code)),
+            ])
+            ->sortBy('label')
+            ->values();
+
+        $designationOptions = $optionRows
+            ->map(fn ($r) => trim((string) ($r->emp_title ?: $r->emp_rank)))
+            ->filter(fn ($d) => $d !== '')
+            ->unique(fn ($d) => strtolower($d))
+            ->sort(fn ($a, $b) => strcasecmp($a, $b))
+            ->values();
+
         if ($request->filled('term')) {
-            $t = strtolower($request->term);
-            $q->whereRaw('LOWER(emp_name) LIKE ? OR LOWER(emp_id) LIKE ?', ["%$t%", "%$t%"]);
+            // Split the term on whitespace and require EVERY token to match somewhere.
+            // This lets "areeb muhammad" find "Muhammad Areeb Uddin" and lets a common
+            // first name be narrowed down by adding a second word, a CNIC fragment,
+            // a designation or a project/head code.
+            $tokens = preg_split('/\s+/', trim((string) $request->input('term')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+            $searchable = [
+                'hr.emps.emp_name',
+                'hr.emps.emp_id',
+                'hr.emps.emp_cnic',
+                'hr.emps.emp_rank',
+                'hr.emps.emp_title',
+                'h.hed_code',
+                'h.hed_name',
+                'p.prj_code',
+                'p.prj_title',
+            ];
+
+            // Grouped on purpose: without the closure the raw OR escaped the
+            // surrounding division/status conditions because AND binds tighter
+            // than OR, so the list came back unfiltered.
+            $q->where(function ($outer) use ($tokens, $searchable) {
+                foreach ($tokens as $token) {
+                    $like = '%' . strtolower($token) . '%';
+                    $outer->where(function ($inner) use ($searchable, $like) {
+                        foreach ($searchable as $col) {
+                            $inner->orWhereRaw("LOWER(COALESCE($col, '')) LIKE ?", [$like]);
+                        }
+                    });
+                }
+            });
         }
 
-        if ($request->filled('head_code')) {
-            $q->where('h.hed_code', $request->head_code);
+        if ($request->filled('head_code') && $request->input('head_code') !== 'all') {
+            $q->where('h.hed_code', $request->input('head_code'));
+        }
+
+        if ($request->filled('designation') && $request->input('designation') !== 'all') {
+            $d = strtolower((string) $request->input('designation'));
+            $q->whereRaw(
+                "LOWER(COALESCE(NULLIF(TRIM(hr.emps.emp_title), ''), TRIM(COALESCE(hr.emps.emp_rank, '')))) = ?",
+                [$d]
+            );
         }
 
         // Get status and compute counts before status filter is applied
@@ -241,7 +307,7 @@ class DivHrController extends Controller
         
         $canEdit = $this->checkCanEditEmployee($user);
         
-        return view('divhr.employelist', compact('employees','activeCount','previousCount', 'mode', 'lower', 'upper', 'varModeStr', 'userAuth', 'latestContracts', 'isGlobalHrViewer', 'divisions', 'canEdit'));
+        return view('divhr.employelist', compact('employees','activeCount','previousCount', 'mode', 'lower', 'upper', 'varModeStr', 'userAuth', 'latestContracts', 'isGlobalHrViewer', 'divisions', 'canEdit', 'headOptions', 'designationOptions'));
     }
 
     // Employee detail page (ID from URL)
