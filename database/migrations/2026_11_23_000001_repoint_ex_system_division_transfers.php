@@ -32,14 +32,6 @@ return new class extends Migration
 
     public function up(): void
     {
-        if (! $this->mergeWasApplied()) {
-            $this->say('No "' . self::BK . '".id_map - the Ex System Division merge never ran here, nothing to repair.');
-
-            return;
-        }
-
-        $map = DB::table(self::BK . '.id_map')->orderBy('old_id')->get();
-
         $affected = DB::table('fin.transfers')
             ->whereBetween('trf_tohed', [self::SRC_LOWER, self::SRC_UPPER])
             ->orWhereBetween('trf_fromhed', [self::SRC_LOWER, self::SRC_UPPER])
@@ -48,9 +40,22 @@ return new class extends Migration
             ->count();
 
         if ($affected === 0) {
-            $this->say('fin.transfers holds no rows pointing at the retired division - already repaired.');
+            $this->say('fin.transfers holds no rows pointing at the retired division - nothing to repair.');
 
             return;
+        }
+
+        // There is something to repair, so an old id -> new id map is required.
+        $map = $this->idMap();
+
+        if ($map->isEmpty()) {
+            throw new RuntimeException(
+                "fin.transfers has {$affected} row(s) pointing into the retired "
+                . self::SRC_LOWER . '..' . self::SRC_UPPER . ' block, but neither "'
+                . self::BK . '".id_map nor prj.projects.prj_id_old can say where those '
+                . 'ids went. Repair aborted - those projects would otherwise keep '
+                . 'reporting a zero allocation.'
+            );
         }
 
         DB::transaction(function () use ($map, $affected) {
@@ -132,9 +137,32 @@ return new class extends Migration
         DB::statement('DROP TABLE IF EXISTS ' . self::SNAPSHOT);
     }
 
-    private function mergeWasApplied(): bool
+    /**
+     * Old id -> new id for the merged projects.
+     *
+     * The merge migration leaves a map behind in its snapshot schema. That schema
+     * can be dropped (its own down() does exactly that), so fall back to
+     * prj.projects.prj_id_old, which the merge also stamped and which nothing in
+     * the application writes. Both sources give the same four pairs.
+     *
+     * @return \Illuminate\Support\Collection<int, object{old_id: int, new_id: int}>
+     */
+    private function idMap()
     {
-        return $this->tableExists(self::BK . '.id_map');
+        if ($this->tableExists(self::BK . '.id_map')) {
+            $map = DB::table(self::BK . '.id_map')
+                ->orderBy('old_id')
+                ->get(['old_id', 'new_id']);
+
+            if ($map->isNotEmpty()) {
+                return $map;
+            }
+        }
+
+        return DB::table('prj.projects')
+            ->whereBetween('prj_id_old', [self::SRC_LOWER, self::SRC_UPPER])
+            ->orderBy('prj_id_old')
+            ->get(['prj_id_old as old_id', 'prj_id as new_id']);
     }
 
     private function tableExists(string $qualified): bool
