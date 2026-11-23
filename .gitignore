@@ -44,3 +44,12 @@ storage_backup_latest_log.txt
 
 # local .env backups (never commit: they hold credentials)
 .env.backup*
+
+# Caddy's local CA and the certificates it issues. These hold private keys,
+# are regenerated per machine on first run, and differ for every developer's
+# set of LAN addresses, so they only ever show up as noise in a diff.
+# caddy/caddy.exe stays tracked: it is the vendored binary the app ships with.
+caddy/certificates/
+caddy/pki/
+caddy/last_clean.json
+caddy/instance.uuid
