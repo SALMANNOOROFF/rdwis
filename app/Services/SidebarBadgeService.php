@@ -155,24 +155,20 @@ class SidebarBadgeService
         // 3. HUMAN RESOURCES & HIRED EMPLOYEES (Expiring Contracts)
         $hrCount = 0;
         if ($area !== 'proc') {
-            $threshold = Carbon::today()->addDays(45);
-            $expiringQuery = DB::table('hr.contracts as c')
-                ->join('hr.emps as e', 'e.emp_id', '=', 'c.ctr_num')
-                ->whereIn(DB::raw('LOWER(e.emp_status)'), ['active', 'current'])
-                ->where('c.ctr_enddt', '<=', $threshold->toDateString());
+            $lower = null;
+            $upper = null;
 
             if ($isDivision) {
                 if (method_exists($user, 'isMyDepartmentMode') && $user->isMyDepartmentMode()) {
-                    [$lower, $upper] = [(int)$user->acc_unt_id, (int)$user->acc_unt_id];
+                    [$lower, $upper] = [(int) $user->acc_unt_id, (int) $user->acc_unt_id];
                 } else {
                     [$lower, $upper] = $user->acc_lowers == 0
-                        ? [$user->acc_lowerm, $user->acc_upperm]
-                        : [$user->acc_lowers, $user->acc_uppers];
+                        ? [(int) $user->acc_lowerm, (int) $user->acc_upperm]
+                        : [(int) $user->acc_lowers, (int) $user->acc_uppers];
                 }
-                $expiringQuery->whereBetween('e.emp_unt_id', [$lower, $upper]);
             }
 
-            $hrCount = $expiringQuery->distinct('c.ctr_num')->count('c.ctr_num');
+            $hrCount = self::expiringContractCount($lower, $upper);
         }
 
         // 4. GENERIC CASE FILES (E-OFFICE) PENDING COUNT (Action Required for this user / authority)
@@ -301,6 +297,63 @@ class SidebarBadgeService
      * sidebar. Returns null for areas that own no stage (HR, Procurement,
      * Admin ...) so they get no pending-action badge at all.
      */
+    /** How far ahead the Human Resources badge looks for contracts about to end. */
+    public const EXPIRY_WINDOW_MONTHS = 2;
+
+    /**
+     * Serving employees whose contract ends within the next
+     * EXPIRY_WINDOW_MONTHS months, or has already lapsed while they are still
+     * on strength.
+     *
+     * Counted off each employee's CURRENT contract only. The badge used to test
+     * every contract row an employee had ever held, so one long-serving person
+     * with eight renewals behind them was counted on the strength of a contract
+     * that ended years ago: the figure reached back to contracts ending in 2021
+     * and reported 56 where the real number is 17.
+     *
+     * "Current contract" follows the Hired Employees list: the contract whose
+     * period covers today, else the most recently started one, and its end date
+     * is the early-termination date when there is one.
+     *
+     * @param  int|null  $lower  Division horizon, or null for every division.
+     */
+    public static function expiringContractCount(?int $lower = null, ?int $upper = null): int
+    {
+        $today = Carbon::today()->toDateString();
+        $limit = Carbon::today()->addMonths(self::EXPIRY_WINDOW_MONTHS)->toDateString();
+
+        $bindings = ['today' => $today, 'today2' => $today, 'limit' => $limit];
+
+        $scope = '';
+        if ($lower !== null && $upper !== null) {
+            $scope = ' and e.emp_unt_id between :lower and :upper';
+            $bindings['lower'] = $lower;
+            $bindings['upper'] = $upper;
+        }
+
+        // DISTINCT ON keeps one row per employee; the ORDER BY decides which one,
+        // putting the contract that covers today first and the latest-starting
+        // contract next, exactly as the employee list picks it.
+        $sql = "
+            select count(*) as n from (
+                select distinct on (c.ctr_num)
+                       coalesce(c.ctr_termindt, c.ctr_enddt) as eff_end
+                  from hr.contracts c
+                  join hr.emps e on e.emp_id = c.ctr_num
+                 where lower(e.emp_status) in ('active', 'current'){$scope}
+                 order by c.ctr_num,
+                          (c.ctr_startdt <= :today
+                           and (coalesce(c.ctr_termindt, c.ctr_enddt) is null
+                                or coalesce(c.ctr_termindt, c.ctr_enddt) >= :today2)) desc,
+                          c.ctr_startdt desc,
+                          c.ctr_id desc
+            ) current_contracts
+            where eff_end is not null and eff_end <= :limit
+        ";
+
+        return (int) (DB::selectOne($sql, $bindings)->n ?? 0);
+    }
+
     private static function authorityStage($user): ?string
     {
         if (!$user) {
