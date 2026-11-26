@@ -53,6 +53,12 @@ class AttendanceLockController extends Controller
     /**
      * Shared with the Blade views so the buttons appear for exactly the people
      * who can actually use them.
+     *
+     * HR and nobody else. Deliberately no superadmin or god-mode bypass: while
+     * god mode is controlling another account the session still carries
+     * impersonated_by_god, so a bypass there would put the unlock and holiday
+     * buttons in front of the Finance (or any other) user being impersonated.
+     * The area of the account actually in use is the only thing that counts.
      */
     public static function userIsHrAttendanceManager($user): bool
     {
@@ -60,14 +66,9 @@ class AttendanceLockController extends Controller
             return false;
         }
 
-        if (($user->acc_username ?? null) === 'superadminrdw' || session('impersonated_by_god')) {
-            return true;
-        }
-
         $area = strtolower(trim((string) ($user->acc_untarea ?? '')));
 
-        // 'it' keeps system support able to reach the hub.
-        return in_array($area, ['hr', 'humanresources', 'it'], true);
+        return in_array($area, ['hr', 'humanresources'], true);
     }
 
     // ------------------------------------------------------------------

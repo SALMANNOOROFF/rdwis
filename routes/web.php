@@ -379,7 +379,7 @@ Route::middleware('auth')->group(function () {
         // declare the holidays that salary treats as non-working days.
         Route::prefix('hr/attendance')
             ->name('hr.attendance.')
-            ->middleware('area:hr,it')
+            ->middleware('area:hr')
             ->group(function () {
                 Route::get('/unlock', [\App\Http\Controllers\HR\AttendanceLockController::class, 'unlockList'])->name('unlock_list');
                 Route::post('/unlock/bulk', [\App\Http\Controllers\HR\AttendanceLockController::class, 'bulkUnlock'])->name('bulk_unlock');
