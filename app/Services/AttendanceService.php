@@ -34,6 +34,102 @@ class AttendanceService
     public const FLOOR_DATE = '2021-01-01';
 
     /**
+     * Per-request cache of declared holidays, keyed by "start|end".
+     */
+    protected array $holidayCache = [];
+
+    /**
+     * Declared holidays (Eid, national holidays ...) falling in a date range.
+     *
+     * Saturdays and Sundays are implicit weekends and are never stored as
+     * holidays, so they never appear here.
+     *
+     * @return array<string, array<int, object>> Y-m-d => rows (ahl_unt_id NULL means every division)
+     */
+    public function getHolidayRows(string $startDate, string $endDate): array
+    {
+        $key = $startDate . '|' . $endDate;
+        if (isset($this->holidayCache[$key])) {
+            return $this->holidayCache[$key];
+        }
+
+        $map = [];
+
+        try {
+            $rows = DB::table('hr.attendance_holidays')
+                ->where('ahl_is_active', true)
+                ->whereBetween('ahl_date', [$startDate, $endDate])
+                ->get(['ahl_date', 'ahl_unt_id', 'ahl_title']);
+        } catch (\Throwable) {
+            // Table not migrated yet: behave as if no holiday is declared.
+            $rows = collect();
+        }
+
+        foreach ($rows as $r) {
+            $d = Carbon::parse($r->ahl_date)->format('Y-m-d');
+            $map[$d][] = $r;
+        }
+
+        $this->holidayCache[$key] = $map;
+
+        return $map;
+    }
+
+    /**
+     * Is this date a declared holiday for the given unit (or for all units)?
+     */
+    public function isDeclaredHoliday(string $date, ?int $unitId = null): bool
+    {
+        $d = Carbon::parse($date)->format('Y-m-d');
+        $rows = $this->getHolidayRows($d, $d)[$d] ?? [];
+
+        foreach ($rows as $r) {
+            if ($r->ahl_unt_id === null || (int) $r->ahl_unt_id === (int) $unitId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Weekend or declared holiday: a day nobody marks attendance on, so it is
+     * never offered for unlocking and never shows a padlock.
+     */
+    public function isNonWorkingDate(string $date, ?int $unitId = null): bool
+    {
+        return Carbon::parse($date)->isWeekend() || $this->isDeclaredHoliday($date, $unitId);
+    }
+
+    /**
+     * Day numbers (1..31) of a month that are non-working for a unit.
+     *
+     * @return array<int, bool>
+     */
+    public function getNonWorkingDays(string $month, ?int $unitId = null): array
+    {
+        $first = Carbon::parse($month . '-01')->startOfMonth();
+        $last = $first->copy()->endOfMonth();
+        $holidays = $this->getHolidayRows($first->toDateString(), $last->toDateString());
+
+        $out = [];
+        for ($d = 1; $d <= (int) $first->daysInMonth; $d++) {
+            $dt = $first->copy()->setDay($d);
+            $key = $dt->format('Y-m-d');
+            $isHol = false;
+            foreach ($holidays[$key] ?? [] as $r) {
+                if ($r->ahl_unt_id === null || (int) $r->ahl_unt_id === (int) $unitId) {
+                    $isHol = true;
+                    break;
+                }
+            }
+            $out[$d] = $dt->isWeekend() || $isHol;
+        }
+
+        return $out;
+    }
+
+    /**
      * Check if a code is valid for manual entry by user.
      */
     public function isValidUserCode(?string $code): bool
@@ -253,11 +349,23 @@ class AttendanceService
             $today = Carbon::today();
             $isPast5pm = Carbon::now()->format('H:i') >= '17:00';
 
-            // Check if explicit unlock exists in dedicated hr.attendance_unlocks table
+            // A weekend or a declared holiday is simply not a working day. It is
+            // never editable and never counts as "locked" for the padlock UI.
+            if ($cellDate->isWeekend() || $this->isDeclaredHoliday($cellDate->toDateString(), (int) ($row->att_unt_id ?? 0))) {
+                return true;
+            }
+
+            // Check if an unlock that is still in force exists in hr.attendance_unlocks.
+            // An unlock past its 17:00 expiry no longer counts, so the day
+            // relocks by itself the same evening.
             $hasUnlockRemark = DB::table('hr.attendance_unlocks')
                 ->where('aul_att_id', $row->att_id)
                 ->where('aul_day', $day)
                 ->where('aul_is_active', true)
+                ->where(function ($q) {
+                    $q->whereNull('aul_expires_at')
+                      ->orWhere('aul_expires_at', '>', now());
+                })
                 ->exists();
 
             // Fallback check for legacy remarks with [FINANCE_UNLOCKED]
@@ -343,15 +451,29 @@ class AttendanceService
         $locked1 = $first < $currentMonth && $diffMonths >= 1;
         $locked2 = $first < $currentMonth && $diffMonths >= 2;
 
-        // Build base day template: Z for weekends, X for invalid days
+        // Declared holidays for this month, so new sheets come out pre-marked.
+        $holidayRows = $this->getHolidayRows($first->toDateString(), $last->toDateString());
+
+        // Build base day template: Z for weekends and all-division holidays,
+        // X for invalid days.
         $dayTemplate = [];
+        $unitHolidayDays = []; // unt_id => [day => true] for division-specific holidays
         for ($d = 1; $d <= 31; $d++) {
             $col = 'att_' . $d;
             if ($d > $daysInMonth) {
                 $dayTemplate[$col] = 'X'; // Invalid day
-            } else {
-                $curDate = $first->copy()->addDays($d - 1);
-                $dayTemplate[$col] = $curDate->isWeekend() ? 'Z' : null;
+                continue;
+            }
+
+            $curDate = $first->copy()->addDays($d - 1);
+            $dayTemplate[$col] = $curDate->isWeekend() ? 'Z' : null;
+
+            foreach ($holidayRows[$curDate->format('Y-m-d')] ?? [] as $hol) {
+                if ($hol->ahl_unt_id === null) {
+                    $dayTemplate[$col] = 'Z';
+                } else {
+                    $unitHolidayDays[(int) $hol->ahl_unt_id][$d] = true;
+                }
             }
         }
 
@@ -378,6 +500,13 @@ class AttendanceService
 
             if (!$exists) {
                 $compName = trim("{$emp->emp_name} {$emp->emp_title} {$emp->emp_rank}");
+
+                // Overlay this division's own declared holidays.
+                $empTemplate = $dayTemplate;
+                foreach ($unitHolidayDays[(int) $emp->emp_unt_id] ?? [] as $hd => $_) {
+                    $empTemplate['att_' . $hd] = 'Z';
+                }
+
                 $insertData = array_merge([
                     'att_emp_id'      => (string)$emp->emp_id,
                     'att_empnamecomp' => $compName ?: $emp->emp_name,
@@ -388,7 +517,7 @@ class AttendanceService
                     'att_locked1'     => $locked1,
                     'att_locked2'     => $locked2,
                     'att_eahreplace'  => false,
-                ], $dayTemplate);
+                ], $empTemplate);
 
                 DB::table('hr.attendance')->insert($insertData);
                 $createdCount++;
@@ -701,6 +830,11 @@ class AttendanceService
             $unlockRows = DB::table('hr.attendance_unlocks')
                 ->whereIn('aul_att_id', $attIds)
                 ->where('aul_is_active', true)
+                ->where(function ($q) {
+                    // Expired unlocks (past the 17:00 relock boundary) are ignored.
+                    $q->whereNull('aul_expires_at')
+                      ->orWhere('aul_expires_at', '>', now());
+                })
                 ->get(['aul_att_id', 'aul_day']);
             foreach ($unlockRows as $uRow) {
                 $financeUnlockedDays[$uRow->aul_att_id][$uRow->aul_day] = true;
@@ -716,7 +850,10 @@ class AttendanceService
             }
         }
 
-        $data = $rows->map(function ($r) use ($days, $cutoffDay, $first, $user, $financeUnlockedDays) {
+        // Declared holidays (Eid etc.) behave exactly like weekends in the grid.
+        $holidayRowsForMonth = $this->getHolidayRows($first->toDateString(), $last->toDateString());
+
+        $data = $rows->map(function ($r) use ($days, $cutoffDay, $first, $user, $financeUnlockedDays, $holidayRowsForMonth) {
             $vals = [];
             $lockedDays = [];
             $isCurrentPaid = (bool)($r->is_salary_fulfilled ?? false);
@@ -742,6 +879,16 @@ class AttendanceService
                 if ($d <= $days) {
                     $cellDate = $first->copy()->addDays($d - 1);
                     $isWeekend = $cellDate->isWeekend(); // Saturday or Sunday
+
+                    // A declared holiday is a non-working day just like a weekend.
+                    if (!$isWeekend) {
+                        foreach ($holidayRowsForMonth[$cellDate->format('Y-m-d')] ?? [] as $hol) {
+                            if ($hol->ahl_unt_id === null || (int) $hol->ahl_unt_id === (int) $r->emp_unt_id) {
+                                $isWeekend = true;
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 // Pre-joining days: mark as 'N' (Not Applicable) and lock them
@@ -830,8 +977,14 @@ class AttendanceService
         });
 
         $weekdays = [];
+        $holidayTitles = [];
         for ($d = 1; $d <= $days; $d++) {
-            $weekdays[$d] = $first->copy()->addDays($d - 1)->format('D');
+            $dayDt = $first->copy()->addDays($d - 1);
+            $weekdays[$d] = $dayDt->format('D');
+            foreach ($holidayRowsForMonth[$dayDt->format('Y-m-d')] ?? [] as $hol) {
+                $holidayTitles[$d] = $hol->ahl_title;
+                break;
+            }
         }
 
         return [
@@ -842,6 +995,7 @@ class AttendanceService
             'days'       => $days,
             'list'       => $data,
             'weekdays'   => $weekdays,
+            'holiday_titles' => $holidayTitles,
             'cutoff_day' => $cutoffDay,
             'is_locked'  => $rows->isNotEmpty() && (bool)($rows->first()->att_locked1 && $rows->first()->att_locked2),
         ];
@@ -1018,6 +1172,178 @@ class AttendanceService
         });
 
         return $updated;
+    }
+
+    /**
+     * Declare a date range as an official holiday (Eid, national holiday ...)
+     * and stamp 'Z' into every affected attendance sheet cell.
+     *
+     * Saturdays and Sundays are already permanent weekends, so they are
+     * skipped silently instead of being stored twice.
+     *
+     * @param  int|null  $unitId  NULL = every division
+     * @return array{dates: array<int,string>, weekends: int, existing: int, cells: int}
+     */
+    public function declareHoliday(
+        string $startDate,
+        string $endDate,
+        ?int $unitId,
+        string $title,
+        ?string $remarks,
+        ?int $accId = null,
+        ?string $username = null
+    ): array {
+        $start = Carbon::parse($startDate)->startOfDay();
+        $end = Carbon::parse($endDate)->startOfDay();
+
+        if ($end->lessThan($start)) {
+            throw new HttpException(422, 'The holiday end date cannot be before the start date.', null, [], 422);
+        }
+
+        if ($start->diffInDays($end) > 120) {
+            throw new HttpException(422, 'A holiday range cannot be longer than 120 days.', null, [], 422);
+        }
+
+        $declared = [];
+        $weekends = 0;
+        $existing = 0;
+        $cells = 0;
+
+        for ($cur = $start->copy(); $cur->lessThanOrEqualTo($end); $cur->addDay()) {
+            if ($cur->isWeekend()) {
+                $weekends++;
+                continue;
+            }
+
+            $already = DB::table('hr.attendance_holidays')
+                ->where('ahl_is_active', true)
+                ->whereDate('ahl_date', $cur->toDateString())
+                ->when($unitId === null, fn ($q) => $q->whereNull('ahl_unt_id'))
+                ->when($unitId !== null, fn ($q) => $q->where('ahl_unt_id', $unitId))
+                ->exists();
+
+            if ($already) {
+                $existing++;
+            } else {
+                DB::table('hr.attendance_holidays')->insert([
+                    'ahl_date'      => $cur->toDateString(),
+                    'ahl_unt_id'    => $unitId,
+                    'ahl_title'     => $title,
+                    'ahl_remarks'   => $remarks,
+                    'ahl_acc_id'    => $accId,
+                    'ahl_username'  => $username,
+                    'ahl_is_active' => true,
+                    'created_at'    => now(),
+                    'updated_at'    => now(),
+                ]);
+            }
+
+            $cells += $this->stampHolidayOnSheets($cur, $unitId, true);
+            $declared[] = $cur->toDateString();
+        }
+
+        $this->holidayCache = [];
+
+        return [
+            'dates'    => $declared,
+            'weekends' => $weekends,
+            'existing' => $existing,
+            'cells'    => $cells,
+        ];
+    }
+
+    /**
+     * Withdraw a declared holiday and clear the 'Z' it stamped on the sheets.
+     */
+    public function withdrawHoliday(int $holidayId): array
+    {
+        $row = DB::table('hr.attendance_holidays')->where('ahl_id', $holidayId)->first();
+        if (!$row) {
+            throw new HttpException(404, 'Holiday not found.', null, [], 404);
+        }
+
+        $date = Carbon::parse($row->ahl_date);
+        $unitId = $row->ahl_unt_id !== null ? (int) $row->ahl_unt_id : null;
+
+        DB::table('hr.attendance_holidays')
+            ->where('ahl_id', $holidayId)
+            ->update(['ahl_is_active' => false, 'updated_at' => now()]);
+
+        $this->holidayCache = [];
+
+        $cells = $this->stampHolidayOnSheets($date, $unitId, false);
+
+        return ['date' => $date->toDateString(), 'cells' => $cells];
+    }
+
+    /**
+     * Write (or clear) the 'Z' holiday code on one date across the sheets in scope.
+     *
+     * Cells marked 'X' (day outside the month) are never touched, and periods
+     * already closed for payroll are left alone exactly as the bulk-fill does.
+     *
+     * @return int number of attendance rows updated
+     */
+    protected function stampHolidayOnSheets(Carbon $date, ?int $unitId, bool $mark): int
+    {
+        if ($date->isWeekend()) {
+            return 0;
+        }
+
+        $day = (int) $date->format('j');
+        $col = 'att_' . $day;
+        $monthStart = $date->copy()->startOfMonth()->toDateString();
+        $monthEnd = $date->copy()->endOfMonth()->toDateString();
+        $cutoff = $this->getPayrollCutoffDay();
+
+        $query = DB::table('hr.attendance')
+            ->where('att_startdt', $monthStart)
+            ->where('att_enddt', $monthEnd)
+            ->where(function ($q) use ($day, $cutoff) {
+                if ($day < $cutoff) {
+                    $q->where('att_locked1', false);
+                } else {
+                    $q->where('att_locked2', false);
+                }
+            })
+            ->where(function ($q) use ($col) {
+                $q->whereNull($col)->orWhere($col, '<>', 'X');
+            });
+
+        if ($unitId !== null) {
+            // Scope by the employee's current unit rather than the sheet's
+            // stored unit, which can lag behind a transfer.
+            $query->whereIn('att_emp_id', function ($sub) use ($unitId) {
+                $sub->select('emp_id')->from('hr.emps')->where('emp_unt_id', $unitId);
+            });
+        }
+
+        if ($mark) {
+            return $query->update([$col => 'Z']);
+        }
+
+        // Clearing only removes the holiday mark itself, never real attendance.
+        return $query->where($col, 'Z')->update([$col => null]);
+    }
+
+    /**
+     * Relock every attendance unlock whose 17:00 expiry has passed.
+     *
+     * Reads already ignore an expired unlock; this just settles the audit row
+     * so the hub shows the day as locked again with a relock timestamp.
+     */
+    public function relockExpiredUnlocks(): int
+    {
+        return DB::table('hr.attendance_unlocks')
+            ->where('aul_is_active', true)
+            ->whereNotNull('aul_expires_at')
+            ->where('aul_expires_at', '<=', now())
+            ->update([
+                'aul_is_active'   => false,
+                'aul_status'      => 'locked',
+                'aul_relocked_at' => now(),
+                'updated_at'      => now(),
+            ]);
     }
 
     /**

@@ -4,7 +4,7 @@
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap');
 
-    .fin-unlock-emp {
+    .hr-unlock-emp {
         font-family: 'Inter', sans-serif;
         background: var(--rd-bg, #f8fafc) !important;
         min-height: 90vh;
@@ -65,8 +65,9 @@
     .badge-code-W { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
     .badge-code-default { background: #f8fafc; color: #94a3b8; border: 1px solid #e2e8f0; }
 
-    .weekend-row {
-        background-color: #fafbfc;
+    .future-row {
+        background-image: repeating-linear-gradient(45deg, #ffffff, #ffffff 6px, #f6f8fb 6px, #f6f8fb 12px);
+        color: #94a3b8;
     }
 
     .row-unlocked {
@@ -86,13 +87,13 @@
     }
 </style>
 
-<div class="content-wrapper fin-unlock-emp">
+<div class="content-wrapper hr-unlock-emp">
     <div class="container-fluid px-3 px-md-4">
         <!-- Top Nav & Breadcrumb -->
         <div class="d-flex justify-content-between align-items-center flex-wrap mb-3" style="gap: 15px;">
             <div>
                 <div class="d-flex align-items-center" style="gap: 10px;">
-                    <a href="{{ route('fin.attendance.unlock_list') }}" class="btn btn-sm btn-outline-secondary rounded-circle shadow-sm" style="width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;" title="Back to Employee List">
+                    <a href="{{ route('hr.attendance.unlock_list') }}" class="btn btn-sm btn-outline-secondary rounded-circle shadow-sm" style="width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;" title="Back to Employee List">
                         <i class="fas fa-arrow-left"></i>
                     </a>
                     <h2 class="m-0 rajdhani font-weight-bold" style="color: #d97706; font-size: 1.5rem;">
@@ -101,13 +102,14 @@
                 </div>
                 <div class="text-muted small mt-1">
                     Employee: <strong class="text-dark">{{ $employee->emp_name }}</strong> (ID: <span class="font-monospace text-primary font-weight-bold">{{ $employee->emp_id }}</span>)
+                    <span class="badge badge-warning text-dark ml-2"><i class="fas fa-clock mr-1"></i> Unlocks relock automatically at 5:00 PM</span>
                 </div>
             </div>
             <div class="d-flex align-items-center" style="gap: 10px;">
                 <a href="{{ route('divhr.employeedetail', ['id' => $employee->emp_id]) }}" target="_blank" class="btn btn-sm btn-outline-info shadow-sm font-weight-bold">
                     <i class="fas fa-id-card mr-1"></i> View Profile
                 </a>
-                <a href="{{ route('fin.attendance.unlock_list') }}" class="btn btn-sm btn-outline-secondary shadow-sm font-weight-bold">
+                <a href="{{ route('hr.attendance.unlock_list') }}" class="btn btn-sm btn-outline-secondary shadow-sm font-weight-bold">
                     <i class="fas fa-list mr-1"></i> Employee List
                 </a>
             </div>
@@ -154,14 +156,14 @@
 
                 <!-- Month Selector Shifter -->
                 <div class="col-lg-5 text-lg-right">
-                    <form method="GET" action="{{ route('fin.attendance.unlock_employee', ['empId' => $employee->emp_id]) }}" class="d-inline-flex align-items-center" style="gap: 8px;">
-                        <a href="{{ route('fin.attendance.unlock_employee', ['empId' => $employee->emp_id, 'month' => $prevMonth]) }}" class="btn btn-sm btn-light border shadow-sm font-weight-bold" title="Previous Month">
+                    <form method="GET" action="{{ route('hr.attendance.unlock_employee', ['empId' => $employee->emp_id]) }}" class="d-inline-flex align-items-center" style="gap: 8px;">
+                        <a href="{{ route('hr.attendance.unlock_employee', ['empId' => $employee->emp_id, 'month' => $prevMonth]) }}" class="btn btn-sm btn-light border shadow-sm font-weight-bold" title="Previous Month">
                             <i class="fas fa-chevron-left"></i>
                         </a>
 
                         <input type="month" name="month" value="{{ $monthStr }}" class="form-control form-control-sm font-weight-bold text-center" style="width: 155px; font-size: 12.5px;" onchange="this.form.submit()">
 
-                        <a href="{{ route('fin.attendance.unlock_employee', ['empId' => $employee->emp_id, 'month' => $nextMonth]) }}" class="btn btn-sm btn-light border shadow-sm font-weight-bold" title="Next Month">
+                        <a href="{{ route('hr.attendance.unlock_employee', ['empId' => $employee->emp_id, 'month' => $nextMonth]) }}" class="btn btn-sm btn-light border shadow-sm font-weight-bold" title="Next Month">
                             <i class="fas fa-chevron-right"></i>
                         </a>
 
@@ -171,6 +173,22 @@
                     </form>
                 </div>
             </div>
+        </div>
+
+        {{-- Non-working days are not listed: there is nothing to unlock on them. --}}
+        <div class="alert border-0 shadow-sm py-2 px-3 small mb-3" style="background: #f0f9ff; color: #075985; border-left: 4px solid #0ea5e9 !important;">
+            <i class="fas fa-info-circle mr-1"></i>
+            <strong>{{ $skippedNonWorking }}</strong> non-working day(s) of this month are hidden
+            (Saturdays, Sundays and declared holidays). They are never locked, so they cannot be unlocked.
+            @if(!empty($monthHolidays))
+                <span class="ml-2">Holidays this month:</span>
+                @foreach($monthHolidays as $hDate => $hTitle)
+                    <span class="badge badge-info ml-1">{{ \Carbon\Carbon::parse($hDate)->format('d-M') }} — {{ $hTitle }}</span>
+                @endforeach
+            @endif
+            <a href="{{ route('hr.attendance.holidays') }}" class="float-right font-weight-bold" style="color: #0369a1;">
+                <i class="fas fa-calendar-day mr-1"></i> Manage holidays
+            </a>
         </div>
 
         {{-- Quick Batch Apply Bar (Optional Shortcut) --}}
@@ -229,17 +247,17 @@
                         @foreach($days as $d)
                             @php
                                 $codeClass = 'badge-code-' . ($d['code'] ?: 'default');
-                                $isWeekend = $d['is_weekend'];
-                                $isFinUnlocked = $d['is_finance_unlocked'];
+                                $isFuture = $d['is_future'];
+                                $isFinUnlocked = $d['is_unlocked'];
                                 $isLocked = $d['is_locked'];
                             @endphp
-                            <tr id="row-day-{{ $d['day'] }}" class="{{ $isWeekend ? 'weekend-row' : '' }} {{ $isFinUnlocked ? 'row-unlocked' : '' }}">
+                            <tr id="row-day-{{ $d['day'] }}" class="{{ $isFuture ? 'future-row' : '' }} {{ $isFinUnlocked ? 'row-unlocked' : '' }}">
                                 <td>
-                                    <div class="font-weight-bold {{ $isWeekend ? 'text-secondary' : 'text-dark' }}" style="font-size: 12.5px;">
+                                    <div class="font-weight-bold {{ $isFuture ? 'text-secondary' : 'text-dark' }}" style="font-size: 12.5px;">
                                         {{ $d['date_formatted'] }}
                                     </div>
-                                    <small class="badge {{ $isWeekend ? 'badge-light text-muted' : 'badge-secondary' }}" style="font-size: 9.5px;">
-                                        {{ $d['day_name'] }} @if($isWeekend) (Weekend) @endif
+                                    <small class="badge {{ $isFuture ? 'badge-light text-muted' : 'badge-secondary' }}" style="font-size: 9.5px;">
+                                        {{ $d['day_name'] }} @if($d['is_today']) (Today) @endif
                                     </small>
                                 </td>
 
@@ -251,9 +269,13 @@
 
                                 <td>
                                     <div id="status-badge-{{ $d['day'] }}">
-                                        @if($isFinUnlocked)
+                                        @if($isFuture)
+                                            <span class="badge badge-light border text-muted font-weight-bold p-1 px-2" style="font-size: 10.5px;">
+                                                <i class="fas fa-hourglass-half mr-1"></i> FUTURE DATE
+                                            </span>
+                                        @elseif($isFinUnlocked)
                                             <span class="badge badge-success font-weight-bold p-1 px-2" style="font-size: 10.5px;">
-                                                <i class="fas fa-unlock-alt mr-1"></i> FINANCE UNLOCKED
+                                                <i class="fas fa-unlock-alt mr-1"></i> UNLOCKED
                                             </span>
                                         @elseif($isLocked)
                                             <span class="badge badge-danger font-weight-bold p-1 px-2" style="font-size: 10.5px;">
@@ -270,6 +292,9 @@
                                     <div id="audit-trail-{{ $d['day'] }}" class="small text-muted mt-1" style="font-size: 10px; line-height: 1.2;">
                                         @if($isFinUnlocked && !empty($d['unlocked_by']))
                                             <i class="fas fa-user-check text-success mr-1"></i> {{ $d['unlocked_by'] }}
+                                            @if(!empty($d['expires_at']))
+                                                <div><i class="fas fa-clock text-warning mr-1"></i> Relocks {{ $d['expires_at'] }}</div>
+                                            @endif
                                         @elseif(!$isFinUnlocked && !empty($d['relocked_by']))
                                             <i class="fas fa-history text-secondary mr-1"></i> Relocked: {{ $d['relocked_by'] }}
                                         @endif
@@ -287,7 +312,7 @@
                                 <td>
                                     <select id="case-select-{{ $d['day'] }}" 
                                             class="form-control form-control-sm select2-row-case" 
-                                            style="width: 100%;">
+                                            style="width: 100%;" {{ $isFuture ? 'disabled' : '' }}>
                                         <option value="">-- Select Approved Case --</option>
                                         @foreach($approvedCaseFiles as $cf)
                                             <option value="{{ $cf->gcs_id }}" 
@@ -327,11 +352,11 @@
                                            class="form-control form-control-sm" 
                                            placeholder="Enter reason to unlock (e.g. approved medical leave)..."
                                            value="{{ $d['clean_reason'] }}"
-                                           style="font-size: 12px;">
+                                           style="font-size: 12px;" {{ $isFuture ? 'disabled' : '' }}>
                                 </td>
 
                                 <td>
-                                    <select id="status-select-{{ $d['day'] }}" class="form-control form-control-sm font-weight-bold" style="font-size: 11.5px;">
+                                    <select id="status-select-{{ $d['day'] }}" class="form-control form-control-sm font-weight-bold" style="font-size: 11.5px;" {{ $isFuture ? 'disabled' : '' }}>
                                         <option value="unlocked" {{ $isFinUnlocked ? 'selected' : '' }} class="text-success font-weight-bold">
                                             🔓 Unlock Day
                                         </option>
@@ -345,7 +370,7 @@
                                     <button type="button" 
                                             class="btn btn-sm btn-primary font-weight-bold shadow-sm btn-save-day"
                                             data-day="{{ $d['day'] }}"
-                                            style="font-size: 11px; padding: 3px 9px;">
+                                            style="font-size: 11px; padding: 3px 9px;" {{ $isFuture ? 'disabled' : '' }}>
                                         <i class="fas fa-save mr-1"></i> Save
                                     </button>
                                 </td>
@@ -364,7 +389,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '{{ csrf_token() }}';
     const month = '{{ $monthStr }}';
     const empId = '{{ $employee->emp_id }}';
-    const postUrl = '{{ route("fin.attendance.save_unlock_day", ["empId" => $employee->emp_id]) }}';
+    const postUrl = '{{ route("hr.attendance.save_unlock_day", ["empId" => $employee->emp_id]) }}';
     const caseShowBaseUrl = '{{ url("/cases") }}';
 
     function caseMatcher(params, data) {
@@ -500,7 +525,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     const row = document.getElementById(`row-day-${day}`);
 
                     if (data.status === 'unlocked') {
-                        statusBadgeDiv.innerHTML = '<span class="badge badge-success font-weight-bold p-1 px-2" style="font-size: 10.5px;"><i class="fas fa-unlock-alt mr-1"></i> FINANCE UNLOCKED</span>';
+                        statusBadgeDiv.innerHTML = '<span class="badge badge-success font-weight-bold p-1 px-2" style="font-size: 10.5px;"><i class="fas fa-unlock-alt mr-1"></i> UNLOCKED</span>';
                         row.classList.add('row-unlocked');
 
                         // Show attached Case File link in this row

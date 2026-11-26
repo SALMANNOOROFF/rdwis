@@ -374,6 +374,26 @@ Route::middleware('auth')->group(function () {
                 ->middleware('approver');
         });
 
+        // --- HR ATTENDANCE LOCK HUB (unlock days + official holidays) ---
+        // HR only: these screens open locked attendance against a case file and
+        // declare the holidays that salary treats as non-working days.
+        Route::prefix('hr/attendance')
+            ->name('hr.attendance.')
+            ->middleware('area:hr,it')
+            ->group(function () {
+                Route::get('/unlock', [\App\Http\Controllers\HR\AttendanceLockController::class, 'unlockList'])->name('unlock_list');
+                Route::post('/unlock/bulk', [\App\Http\Controllers\HR\AttendanceLockController::class, 'bulkUnlock'])->name('bulk_unlock');
+                Route::post('/unlock/{unlockId}/relock', [\App\Http\Controllers\HR\AttendanceLockController::class, 'relockUnlock'])
+                    ->whereNumber('unlockId')->name('relock');
+                Route::get('/unlock/{empId}', [\App\Http\Controllers\HR\AttendanceLockController::class, 'unlockEmployee'])->name('unlock_employee');
+                Route::post('/unlock/{empId}', [\App\Http\Controllers\HR\AttendanceLockController::class, 'saveUnlockDay'])->name('save_unlock_day');
+
+                Route::get('/holidays', [\App\Http\Controllers\HR\AttendanceLockController::class, 'holidays'])->name('holidays');
+                Route::post('/holidays', [\App\Http\Controllers\HR\AttendanceLockController::class, 'storeHoliday'])->name('holidays.store');
+                Route::post('/holidays/{holidayId}/withdraw', [\App\Http\Controllers\HR\AttendanceLockController::class, 'destroyHoliday'])
+                    ->whereNumber('holidayId')->name('holidays.withdraw');
+            });
+
         // --- HR CONTRACT CASE ROUTES & REPORTS ---
         Route::prefix('hr')->middleware('area:hr,prj,rdwprj,hqs,rdw,nrdi,it')->group(function () {
             // HR Attendance Route
@@ -1020,12 +1040,8 @@ Route::middleware('auth')->group(function () {
                         ->name('salary-heads.reverse');
                 });
 
-                // FINANCE ATTENDANCE UNLOCK (Audited Cell Unlock)
-                Route::prefix('attendance')->name('attendance.')->group(function () {
-                    Route::get('/unlock', [\App\Http\Controllers\Finance\FinanceAttendanceController::class, 'unlockList'])->name('unlock_list');
-                    Route::get('/unlock/{empId}', [\App\Http\Controllers\Finance\FinanceAttendanceController::class, 'unlockEmployee'])->name('unlock_employee');
-                    Route::post('/unlock/{empId}', [\App\Http\Controllers\Finance\FinanceAttendanceController::class, 'saveUnlockDay'])->name('save_unlock_day');
-                });
+                // Attendance unlocking moved to HR (see the HR ATTENDANCE LOCK HUB
+                // group under /hr/attendance). Finance no longer unlocks attendance.
             });
             
             // Finance Reports (Accessible to HQ, Divisions, Fin)

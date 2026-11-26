@@ -21,9 +21,13 @@
                         <a href="{{ route('nrdi.contract_cases_new.index') }}" class="btn btn-sm btn-primary shadow-sm" style="background-color: var(--rd-accent) !important; border-color: var(--rd-accent) !important; font-weight: 600; border-radius: 6px;">
                             <i class="fas fa-file-signature mr-1"></i> INITIATE CONTRACT CASE
                         </a>
-                        @if($mode === 'm' && (Auth::user()->isFinance() || in_array(strtolower(trim((string)(Auth::user()->acc_untarea ?? ''))), ['fin', 'finance', 'it'])))
-                        <a href="{{ route('fin.attendance.unlock_list') }}" class="btn btn-sm btn-outline-warning shadow-sm font-weight-bold" style="border-radius: 6px; border-width: 1.5px; background: rgba(245, 158, 11, 0.1); color: #d97706;">
+                        {{-- Attendance lock controls belong to HR only (Finance no longer unlocks attendance). --}}
+                        @if(\App\Http\Controllers\HR\AttendanceLockController::userIsHrAttendanceManager(Auth::user()))
+                        <a href="{{ route('hr.attendance.unlock_list') }}" class="btn btn-sm btn-outline-warning shadow-sm font-weight-bold" style="border-radius: 6px; border-width: 1.5px; background: rgba(245, 158, 11, 0.1); color: #d97706;">
                             <i class="fas fa-unlock-alt mr-1"></i> UNLOCK ATTENDANCE
+                        </a>
+                        <a href="{{ route('hr.attendance.holidays') }}" class="btn btn-sm btn-outline-info shadow-sm font-weight-bold" style="border-radius: 6px; border-width: 1.5px; background: rgba(14, 165, 233, 0.1); color: #0284c7;">
+                            <i class="fas fa-calendar-day mr-1"></i> SET AS HOLIDAY
                         </a>
                         @endif
                     </div>

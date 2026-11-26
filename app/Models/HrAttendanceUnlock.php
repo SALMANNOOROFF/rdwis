@@ -24,6 +24,7 @@ class HrAttendanceUnlock extends Model
         'aul_username',
         'aul_is_active',
         'aul_unlocked_at',
+        'aul_expires_at',
         'aul_relocked_at',
     ];
 
@@ -35,8 +36,50 @@ class HrAttendanceUnlock extends Model
         'aul_is_active'   => 'boolean',
         'aul_date'        => 'date',
         'aul_unlocked_at' => 'datetime',
+        'aul_expires_at'  => 'datetime',
         'aul_relocked_at' => 'datetime',
     ];
+
+    /**
+     * Unlocks that are still in force right now.
+     *
+     * An unlock stops counting the moment it passes its 17:00 expiry, even if
+     * the nightly relock command has not run yet, so attendance can never stay
+     * open past the end of the working day.
+     */
+    public function scopeEffective($query)
+    {
+        return $query->where('aul_is_active', true)
+            ->where(function ($q) {
+                $q->whereNull('aul_expires_at')
+                  ->orWhere('aul_expires_at', '>', now());
+            });
+    }
+
+    /**
+     * The moment an unlock granted now should close again: today at 17:00, or
+     * tomorrow at 17:00 when 17:00 has already gone by (otherwise an evening
+     * unlock would be dead on arrival).
+     */
+    public static function nextRelockMoment(?\Carbon\Carbon $from = null): \Carbon\Carbon
+    {
+        $from = $from ? $from->copy() : \Carbon\Carbon::now();
+        $boundary = $from->copy()->setTime(17, 0, 0);
+        if ($from->greaterThanOrEqualTo($boundary)) {
+            $boundary->addDay();
+        }
+
+        return $boundary;
+    }
+
+    public function isEffective(): bool
+    {
+        if (!$this->aul_is_active) {
+            return false;
+        }
+
+        return $this->aul_expires_at === null || $this->aul_expires_at->isFuture();
+    }
 
     public function attendance(): BelongsTo
     {

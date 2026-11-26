@@ -204,17 +204,23 @@
   }
 
   /* Cell State: Future Date */
+  /* Cell State: Future (not locked - simply has not happened yet).
+     Deliberately NOT a padlock: a frosted, out-of-focus wash instead. */
   .cell-future {
-    background: repeating-linear-gradient(
-      45deg,
-      #fafafa,
-      #fafafa 5px,
-      #f1f5f9 5px,
-      #f1f5f9 10px
-    ) !important;
-    color: #cbd5e1 !important;
+    background:
+      radial-gradient(circle at 30% 30%, rgba(203, 213, 225, 0.45) 0 2px, transparent 2px),
+      radial-gradient(circle at 70% 70%, rgba(203, 213, 225, 0.35) 0 2px, transparent 2px),
+      #fbfcfe !important;
+    background-size: 8px 8px, 8px 8px, auto !important;
+    color: transparent !important;
     cursor: not-allowed !important;
     user-select: none;
+    position: relative;
+  }
+  .cell-future .cell-val {
+    filter: blur(2px);
+    opacity: 0.35;
+    color: #94a3b8 !important;
   }
 
   /* Floating Unsaved Changes Bar */
@@ -265,6 +271,8 @@
   .key-U { background: #ffedd5; color: #c2410c; border: 1px solid #fed7aa; }
   .key-N { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
   .key-weekend { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; background-image: repeating-linear-gradient(-45deg, #f1f5f9, #f1f5f9 3px, #e2e8f0 3px, #e2e8f0 6px); }
+  .key-locked { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
+  .key-future { background: #fbfcfe; color: #94a3b8; border: 1px dashed #cbd5e1; }
 </style>
 
 <div class="content-wrapper p-3" style="background-color: var(--rd-bg, #f4f6f9); min-height: 100vh;">
@@ -412,6 +420,8 @@
           <span class="badge-key key-U">U - Unpaid Leave</span>
           <span class="badge-key key-N">N - Not Applicable</span>
           <span class="badge-key key-weekend"><i class="fas fa-calendar-times mr-1"></i> Weekend / Holiday</span>
+          <span class="badge-key key-locked"><i class="fas fa-lock mr-1"></i> Locked (HR can unlock)</span>
+          <span class="badge-key key-future"><i class="fas fa-hourglass-half mr-1"></i> Future (not yet open)</span>
         </div>
 
         <div class="d-flex align-items-center text-xs" style="gap: 14px; color: #475569;">
@@ -515,11 +525,12 @@
                         } elseif ($isWeekend) {
                             $cellClass = 'cell-weekend';
                             $readonly = true;
+                        } elseif ($isFuture) {
+                            // Not locked, just not here yet: frosted, never a padlock.
+                            $cellClass = 'cell-future';
+                            $readonly = true;
                         } elseif ($isLocked) {
                             $cellClass = 'cell-locked';
-                            $readonly = true;
-                        } elseif ($isFuture) {
-                            $cellClass = 'cell-future';
                             $readonly = true;
                         }
 
@@ -534,8 +545,8 @@
                           data-original-val="{{ $val }}"
                           data-locked="{{ ($isLocked || $isWeekend || !$canEditEmp) ? '1' : '0' }}"
                           data-readonly="{{ $readonly ? '1' : '0' }}"
-                          title="{{ !$canEditEmp ? 'View-only: Belongs to another department. You can only mark attendance for your own department.' : ($isWeekend ? 'Weekend / Holiday (Locked)' : ($isLocked ? 'Period is locked (Cutoff protection)' : ($isFuture ? 'Future date' : 'Day ' . $d . ' - Click or type code'))) }}">
-                        @if($isLocked && !$isWeekend && $canEditEmp)
+                          title="{{ !$canEditEmp ? 'View-only: Belongs to another department. You can only mark attendance for your own department.' : ($isWeekend ? (($holiday_titles[$d] ?? null) ? ('Holiday: ' . $holiday_titles[$d]) : 'Weekend (non-working day)') : ($isFuture ? 'Future date - not open yet' : ($isLocked ? 'Locked - ask HR to unlock this day' : 'Day ' . $d . ' - Click or type code'))) }}">
+                        @if($isLocked && !$isWeekend && !$isFuture && $canEditEmp)
                           <span class="lock-icon mr-1"><i class="fas fa-lock"></i></span>
                         @endif
                         {{-- DO NOT PRINT 'Z' inside weekend/holiday cells as requested by user ("yhn z na likha aye") --}}

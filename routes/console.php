@@ -32,10 +32,16 @@ use Illuminate\Support\Facades\Log;
 
 Artisan::command('rdwis:lock-daily-attendance', function () {
     $today = now()->format('Y-m-d');
-    Log::info("Daily 5:00 PM Attendance Auto-Lock triggered for {$today}.");
-    $this->info("Daily 5:00 PM Attendance Auto-Lock successfully logged and enforced for {$today}.");
+
+    // Settle every HR unlock whose 17:00 expiry has passed. Reads already
+    // ignore an expired unlock, so this only tidies the audit rows (and keeps
+    // working if the scheduler is skipped for a day).
+    $relocked = app(\App\Services\AttendanceService::class)->relockExpiredUnlocks();
+
+    Log::info("Daily 5:00 PM Attendance Auto-Lock triggered for {$today}. Relocked {$relocked} expired unlock(s).");
+    $this->info("Daily 5:00 PM Attendance Auto-Lock enforced for {$today}. {$relocked} expired unlock(s) relocked.");
     return 0;
-})->purpose('Auto-lock daily attendance after 5:00 PM');
+})->purpose('Auto-lock daily attendance after 5:00 PM and relock expired HR unlocks');
 
 Schedule::command('rdwis:lock-daily-attendance')->dailyAt('17:00');
 
