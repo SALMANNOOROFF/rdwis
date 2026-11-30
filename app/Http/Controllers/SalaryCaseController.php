@@ -154,8 +154,15 @@ class SalaryCaseController extends Controller
             ]);
         }
 
+        // Per-tab date: when the case reached me (Pending), when I sent it on
+        // (Open) and when it was finally acted on (Close).
+        $stageDates = app(\App\Services\CaseStageDateService::class)->for(
+            'salary_case',
+            collect($displayCases)->pluck('soc_id')
+        );
+
         return view('fin.salary_cases.index', compact(
-            'displayCases', 'tab', 'pendingCount', 'openCount', 'closedCount',
+            'stageDates', 'displayCases', 'tab', 'pendingCount', 'openCount', 'closedCount',
             'isFinance', 'isMd', 'isDdg', 'isDg', 'isDlog', 'availableMonths', 'monthFilter', 'search'
         ));
     }

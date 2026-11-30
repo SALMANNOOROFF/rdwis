@@ -860,7 +860,6 @@ GET|HEAD  /storage/{path}   storage.serve mw=web          <-- see F-10
 | `/login`, `/logout` | `web` only | none (guest) | `routes/web.php:33-36` |
 | everything else | `auth` | authenticated | `routes/web.php:42` |
 | inner block | `force_password_change` | default-password holders redirected | `routes/web.php:121` |
-| `/settings` | `area:hr,nrdi,rdw` | one of three areas | `routes/web.php:137-138` |
 | projects list | `area:prj,rdwprj` | division or SORD | `routes/web.php:172,176` |
 | MPR | `area:rdwprj,rdw` | SORD or RDW | `routes/web.php:208` |
 | contract case shared | `area:hr,nrdi,hqs,rdw` | HR or command | `routes/web.php:212` |

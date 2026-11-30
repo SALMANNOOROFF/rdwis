@@ -314,10 +314,20 @@ class PurchaseCaseController extends Controller
         // Project code shown in the hub list (bulk resolved - 2 queries for all tabs)
         $projectCodes = \App\Services\PurchaseProjectCodeService::mapFor($pending, $open, $closed, $actionTaken);
 
+        // Per-tab dates: when the case reached me (Pending), when I sent it on
+        // (Open) and when it was finally acted on (Close).
+        $stageDates = app(\App\Services\CaseStageDateService::class)->for(
+            'purchase',
+            collect($pending)->pluck('pcs_id')
+                ->merge(collect($open)->pluck('pcs_id'))
+                ->merge(collect($closed)->pluck('pcs_id'))
+                ->merge(collect($actionTaken)->pluck('pcs_id'))
+        );
+
         return view('nrdi.purchase_cases_new.index', compact(
             'pending', 'open', 'closed', 'actionTaken', 'unitNameMap', 'area', 'pageTitle',
             'detailsRouteName', 'totalVolume', 'caseCount', 'openCount', 'closedCount', 'actionTakenCount',
-            'projectCodes'
+            'projectCodes', 'stageDates'
         ));
     }
 

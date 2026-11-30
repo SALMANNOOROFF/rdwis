@@ -434,8 +434,7 @@ Three cases, all of which must be handled or cases will vanish:
 
 # Part 6 — Phased rollout
 
-Each phase is independently reversible. The flags live in a new `config/rbac.php` modelled on
-`config/.php:13`, which already proves this pattern in your codebase.
+Each phase is independently reversible. The flags live in a new `config/rbac.php`.
 
 ```php
 // PROPOSED config/rbac.php

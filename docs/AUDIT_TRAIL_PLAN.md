@@ -79,21 +79,6 @@ These are **good workflow histories** — they answer "where did the case move a
 They do **not** answer "what was this field's value, what is it now, and from which IP was it
 changed".
 
-### 1.4 `.audit_log` — written in code, **does not exist in any database**
-
-`app/Models//FormAuditLog.php` is actually a well-designed audit model: insert-only guards
-(`updating` / `deleting` throw `RuntimeException`), `old_values` / `new_values` JSON, `ip_address`,
-`user_id`, `user_name`, `created_at`.
-
-But the schema is missing everywhere:
-
-```
-schema '' table count —  rdw01: 0   rdw02: 0   rdw03: 0   rdw04: 0
-```
-
-There is no migration and no `.sql` file for it. So this is **planned / dead code** — 20 files
-reference `.*` and would fail at runtime.
-
 ---
 
 ## PART 2 — The gaps
@@ -344,8 +329,6 @@ for PostgreSQL. Monthly partitioning on `aud.trail` is optional and can be added
    `sessions`, `jobs`, `failed_jobs`)? Recommended: business tables only.
 4. **Reason-on-edit** — should sensitive edits *force* the user to type a reason before saving, so
    `atr_remarks` is never empty? Which modules?
-5. **`` schema** — is that module being built? Its `FormAuditLog` should be folded into
-   `aud.trail` rather than kept as a parallel audit table.
-6. **Legacy app** — will it keep writing to `rdw04` after this? If yes, Phase-3 triggers will log it
+5. **Legacy app** — will it keep writing to `rdw04` after this? If yes, Phase-3 triggers will log it
    as `atr_source = 'legacy'` with a null `acc_id` (username still resolvable if the legacy app also
    sets the session variable).

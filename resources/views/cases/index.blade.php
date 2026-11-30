@@ -301,7 +301,7 @@
                             <tr>
                                 <th style="width: 140px; text-align: center;"><i class="fas fa-cogs mr-1"></i> Actions</th>
                                 <th>Title / Description</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When this case reached you">Received</th>
                                 <th style="width: 150px; text-align: center;">Category</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -347,8 +347,17 @@
                                         <span class="text-muted small">by {{ $c->creator?->acc_name ?? 'User' }} ({{ $uName }})</span>
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Received by you --}}
+                                    @php $stageAt = $stageDates->received($c->gcs_id, $c->created_at); @endphp
+                                    <div class="text-dark font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Received by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-inbox mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->gcs_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-center">
                                     <span class="badge badge-light border text-secondary font-weight-bold" style="font-size: 11px; padding: 3px 8px; border-radius: 4px;">
@@ -415,7 +424,7 @@
                             <tr>
                                 <th style="width: 140px; text-align: center;"><i class="fas fa-cogs mr-1"></i> Actions</th>
                                 <th>Title / Description</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When you sent this case on">Sent On</th>
                                 <th style="width: 150px; text-align: center;">Category</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -451,8 +460,17 @@
                                         <span class="text-muted small">by {{ $c->creator?->acc_name ?? 'User' }} ({{ $uName }})</span>
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Forwarded by you --}}
+                                    @php $stageAt = $stageDates->sent($c->gcs_id, $c->created_at); @endphp
+                                    <div class="text-primary font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Forwarded by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-paper-plane mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->gcs_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-center">
                                     <span class="badge badge-light border text-secondary font-weight-bold" style="font-size: 11px; padding: 3px 8px; border-radius: 4px;">
@@ -519,7 +537,7 @@
                             <tr>
                                 <th style="width: 140px; text-align: center;"><i class="fas fa-cogs mr-1"></i> Actions</th>
                                 <th>Title / Description</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When the last action was taken">Closed On</th>
                                 <th style="width: 150px; text-align: center;">Category</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -552,8 +570,17 @@
                                         <span class="text-muted small">by {{ $c->creator?->acc_name ?? 'User' }} ({{ $uName }})</span>
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Final action --}}
+                                    @php $stageAt = $stageDates->closed($c->gcs_id, $c->created_at); @endphp
+                                    <div class="text-success font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Final action{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-check-circle mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->gcs_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-center">
                                     <span class="badge badge-light border text-secondary font-weight-bold" style="font-size: 11px; padding: 3px 8px; border-radius: 4px;">

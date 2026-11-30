@@ -53,3 +53,6 @@ caddy/certificates/
 caddy/pki/
 caddy/last_clean.json
 caddy/instance.uuid
+
+# Database dumps (never commit)
+rdw0*-[0-9]*/

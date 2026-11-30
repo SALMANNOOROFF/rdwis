@@ -8,6 +8,7 @@ use App\Models\FinSalOrder;
 use App\Models\FinSalOrderShd;
 use App\Models\HrEmployee;
 use App\Models\HrSalReq;
+use App\Services\Syslog\Audit;
 use Carbon\Carbon;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -88,6 +89,7 @@ class SalaryGenerationService
 
         $included = [];
         $excluded = [];
+        $headBudgets = [];
 
         foreach ($candidates as $emp) {
             $emp->emp_grade = DB::table('hr.contracts')
@@ -154,26 +156,69 @@ class SalaryGenerationService
                         ->first();
 
                     if ($lastContract) {
-                        $effHead = DB::table('fin.empeffheads')->where('eeh_emp_id', $emp->emp_id)->first();
-                        $effHedId = ($effHead && $effHead->eeh_emphed_id) ? (int)$effHead->eeh_emphed_id : ($lastContract->cpn_hed_id ?: (int)$emp->emp_hed_id);
-                        $sudoHed = ($effHead && !empty($effHead->eeh_sudohed)) ? $effHead->eeh_sudohed : null;
-                        $effHedStr = $effHedId . ($sudoHed ? ' ' . $sudoHed : '');
+                        // Charge each cleared month to the head THAT month was budgeted
+                        // against, not to one global fin.empeffheads value. The resolver
+                        // applies the same salhead_applicable / project rule the live
+                        // salary matrix applies, so a project employee keeps the head
+                        // selected on their monthly contract plan.
+                        $monthDues = [];
+                        foreach ($this->fis->arrearsByMonth($emp->emp_id, $salMonthDate) as $m => $row) {
+                            if ($row['diff'] <= 0) {
+                                continue;
+                            }
+                            $h = $this->fis->resolveEffectiveHeadForMonth($emp->emp_id, $m);
+                            $effHedId = (int) ($h['effhed_id'] ?: ($lastContract->cpn_hed_id ?: (int) $emp->emp_hed_id));
+                            $key = $effHedId . ($h['sudohed'] ? ' ' . $h['sudohed'] : '');
+                            if (!isset($monthDues[$key])) {
+                                $monthDues[$key] = [
+                                    'amount'  => 0.0,
+                                    'head_id' => $h['head_id'] ?: ($lastContract->cpn_hed_id ?: (int) $emp->emp_hed_id),
+                                    'months'  => [],
+                                ];
+                            }
+                            $monthDues[$key]['amount'] += (float) $row['diff'];
+                            $monthDues[$key]['months'][] = Carbon::parse($m)->format('M y');
+                        }
 
-                        $groupRows = [
-                            8 => [
-                                'type'            => 1,
-                                'ctr_id'          => $lastContract->ctr_id,
-                                'effhed_id'       => $effHedStr,
-                                'head_id'         => $lastContract->cpn_hed_id ?: (int)$emp->emp_hed_id,
-                                'salary'          => (float)$lastContract->ctr_salary,
-                                'prorated_salary' => 0.0,
-                                'start'           => null,
-                                'end'             => null,
-                                'underwork'       => 0.0,
-                                'absent'          => 0,
-                                'unpaid'          => 0,
-                            ]
-                        ];
+                        // Nothing resolvable (no plan head anywhere) - fall back to the
+                        // single-row legacy shape so Check 4 reports it properly.
+                        if (empty($monthDues)) {
+                            $h = $this->fis->resolveEffectiveHeadForMonth($emp->emp_id, $salMonthDate);
+                            $effHedId = (int) ($h['effhed_id'] ?: ($lastContract->cpn_hed_id ?: (int) $emp->emp_hed_id));
+                            $monthDues[$effHedId . ($h['sudohed'] ? ' ' . $h['sudohed'] : '')] = [
+                                'amount'  => $duesCheck,
+                                'head_id' => $h['head_id'] ?: ($lastContract->cpn_hed_id ?: (int) $emp->emp_hed_id),
+                                'months'  => [],
+                            ];
+                        }
+
+                        // Largest share first, so the primary row (idx 8) carries the bulk.
+                        uasort($monthDues, fn($a, $b) => $b['amount'] <=> $a['amount']);
+
+                        $rowIdx = 8;
+                        foreach ($monthDues as $effHedStr => $info) {
+                            if ($rowIdx > 10) {
+                                // Matrix only holds rows 8..10; fold any remainder into 8.
+                                $groupRows[8]['clearance_amount'] += $info['amount'];
+                                continue;
+                            }
+                            $groupRows[$rowIdx] = [
+                                'type'             => 1,
+                                'ctr_id'           => $lastContract->ctr_id,
+                                'effhed_id'        => $effHedStr,
+                                'head_id'          => $info['head_id'],
+                                'salary'           => (float)$lastContract->ctr_salary,
+                                'prorated_salary'  => 0.0,
+                                'start'            => null,
+                                'end'              => null,
+                                'underwork'        => 0.0,
+                                'absent'           => 0,
+                                'unpaid'           => 0,
+                                'clearance_amount' => round($info['amount'], 2),
+                                'clearance_months' => $info['months'],
+                            ];
+                            $rowIdx++;
+                        }
                         $isExpiredClearance = true;
                     } else {
                         continue;
@@ -393,6 +438,62 @@ class SalaryGenerationService
                 $candRemarks2 = null;
             }
 
+            // An arrears-only run pays no gross, so the only thing the matrix group rows
+            // contribute is the head. Rebuild them from the per-month arrears breakdown so
+            // each cleared month is charged to the head it was budgeted against. (The
+            // terminal-clearance branch already built its rows this way.)
+            if ($isArrearsRun && !$isExpiredClearance) {
+                $arrRows = [];
+                foreach ($this->fis->arrearsByMonth($emp->emp_id, $salMonthDate) as $m => $row) {
+                    if ($row['diff'] <= 0) {
+                        continue;
+                    }
+                    $h = $this->fis->resolveEffectiveHeadForMonth($emp->emp_id, $m);
+                    if (empty($h['effhed_id'])) {
+                        continue;
+                    }
+                    $key = $h['effhed_id'] . ($h['sudohed'] ? ' ' . $h['sudohed'] : '');
+                    if (!isset($arrRows[$key])) {
+                        $arrRows[$key] = ['amount' => 0.0, 'head_id' => $h['head_id'], 'months' => []];
+                    }
+                    $arrRows[$key]['amount'] += (float) $row['diff'];
+                    $arrRows[$key]['months'][] = Carbon::parse($m)->format('M y');
+                }
+
+                if (!empty($arrRows)) {
+                    uasort($arrRows, fn($a, $b) => $b['amount'] <=> $a['amount']);
+                    $template = reset($groupRows) ?: [];
+                    $rebuilt = [];
+                    $rowIdx = 8;
+                    foreach ($arrRows as $effHedStr => $info) {
+                        if ($rowIdx > 10) {
+                            $rebuilt[8]['clearance_amount'] += $info['amount'];
+                            continue;
+                        }
+                        $rebuilt[$rowIdx] = array_merge($template, [
+                            'effhed_id'        => $effHedStr,
+                            'head_id'          => $info['head_id'] ?: ($template['head_id'] ?? null),
+                            'prorated_salary'  => 0.0,
+                            'underwork'        => 0.0,
+                            'absent'           => 0,
+                            'unpaid'           => 0,
+                            'clearance_amount' => round($info['amount'], 2),
+                            'clearance_months' => $info['months'],
+                        ]);
+                        $rowIdx++;
+                    }
+                    $groupRows = $rebuilt;
+                }
+            }
+
+            // Arrears rows carry their own share; scale them if part of the dues has
+            // already been requisitioned this month, so the total still equals netArrearsDue.
+            $clearanceTotal = 0.0;
+            foreach ($groupRows as $g) {
+                $clearanceTotal += (float) ($g['clearance_amount'] ?? 0);
+            }
+            $clearanceScale = $clearanceTotal > 0 ? ($netArrearsDue / $clearanceTotal) : 0.0;
+
             $totalNetSalary = 0;
             $breakdown = [];
 
@@ -405,7 +506,11 @@ class SalaryGenerationService
                     $penalty = 0.0;
                     $withheld = 0.0;
                     $loaned = 0.0;
-                    $arrears = ($idx === 8) ? $netArrearsDue : 0.0;
+                    // Each row carries the arrears of the months charged to its own head.
+                    // Falls back to the old all-on-row-8 shape if no per-head split exists.
+                    $arrears = $clearanceScale > 0
+                        ? round(((float) ($g['clearance_amount'] ?? 0)) * $clearanceScale, 0)
+                        : (($idx === 8) ? $netArrearsDue : 0.0);
                     $dueDeduction = 0.0;
                     $paidAlr = 0.0;
                     $inProc = 0.0;
@@ -420,6 +525,18 @@ class SalaryGenerationService
                     $penalty = 0.0;
                     $withheld = 0.0;
                     $loaned = 0.0;
+
+                    // Income tax. The slab table (fin.salary_tax) and the formula were
+                    // always here but nothing ever called them, so tax has been a manual
+                    // Finance entry. Switched on per installation with `salary_tax_auto`
+                    // so turning it on is a deliberate act, not a silent change in pay.
+                    if ($this->salaryTaxAuto()) {
+                        $ctrSalForTax = (float) $g['salary'];
+                        $withheld = round((float) $this->fis->calculateSalaryTax($ctrSalForTax, $gross), 0);
+                        if ($withheld < 0) {
+                            $withheld = 0.0;
+                        }
+                    }
 
                     $arrears = ($idx === 8 && $netArrearsDue > 0) ? $netArrearsDue : 0.0;
                     $dueDeduction = ($idx === 8 && $dues < 0) ? abs($dues) : 0.0;
@@ -465,7 +582,20 @@ class SalaryGenerationService
                 $effUntId = (int) DB::table('cen.heads')->where('hed_id', $effHedId)->value('hed_unt_id');
 
                 $forHedId = !empty($g['head_id']) ? (int)$g['head_id'] : ($effHedId ?: (int)$emp->emp_hed_id);
-                $objection = $this->checkObjectionsOnExp($effHedId, $forHedId, $sudoHed, $finalSal);
+                $budget = $this->evaluateBudget($effHedId, $forHedId, $sudoHed, $finalSal, $salMonthDate);
+                $objection = !empty($budget['objections']) ? implode(' | ', $budget['objections']) : null;
+                $budgetNote = !empty($budget['notes']) ? implode(' | ', $budget['notes']) : null;
+                foreach ($budget['limits'] as $lim) {
+                    // One entry per head, so the screen can show the balance behind the verdict.
+                    $headBudgets[$lim['head_code']] = [
+                        'head_id'    => $lim['head_id'],
+                        'head_code'  => $lim['head_code'],
+                        'scope'      => $lim['scope'],
+                        'available'  => $lim['limit'],
+                        'head_available' => $lim['head_limit'],
+                        'committed'  => ($headBudgets[$lim['head_code']]['committed'] ?? 0) + $lim['amount_checked'],
+                    ];
+                }
 
                 $ctrGrade = !empty($g['ctr_id']) 
                     ? (DB::table('hr.contracts')->where('ctr_id', (int)$g['ctr_id'])->value('ctr_grade') ?: $emp->emp_grade)
@@ -496,6 +626,8 @@ class SalaryGenerationService
                     'is_probation'    => $isProbation,
                     'probsalary'      => $probSal,
                     'unpaiddays'      => (float) ($g['absent'] + $g['unpaid']),
+                    'absorbed'        => (int) ($g['absorbed'] ?? 0),
+                    'clearance_months'=> $g['clearance_months'] ?? [],
                     'underwork'       => (int) round($underwork, 0),
                     'overwork'        => (int) round($overwork, 0),
                     'award'           => (int) round($award, 0),
@@ -515,6 +647,7 @@ class SalaryGenerationService
                     'absent'          => $g['absent'],
                     'unpaid'          => $g['unpaid'],
                     'budget_objection'=> $objection,
+                    'budget_note'     => $budgetNote,
                     'remarks2'        => $candRemarks2,
                 ];
             }
@@ -529,12 +662,14 @@ class SalaryGenerationService
             }
 
             $candObjections = array_filter(array_column($breakdown, 'budget_objection'));
+            $candNotes = array_unique(array_filter(array_column($breakdown, 'budget_note')));
 
             $included[] = [
                 'employee'         => $emp,
                 'total_salary'     => (int) round($totalNetSalary, 0),
                 'breakdown'        => $breakdown,
                 'budget_objection' => !empty($candObjections) ? implode('; ', $candObjections) : null,
+                'budget_note'      => !empty($candNotes) ? implode('; ', $candNotes) : null,
                 'matrix_summary'   => $matrix[11] ?? null,
                 'generation_type'  => $isExpiredClearance ? 'clearance' : ($isArrearsRun ? 'arrears_only' : 'regular'),
                 'is_arrears_only'  => $isArrearsRun,
@@ -544,14 +679,16 @@ class SalaryGenerationService
         $budgetWarningsCount = count(array_filter($included, fn($x) => !empty($x['budget_objection'])));
 
         return [
-            'month'     => $salMonthDate,
-            'included'  => $included,
-            'excluded'  => $excluded,
-            'counts'    => [
+            'month'        => $salMonthDate,
+            'included'     => $included,
+            'excluded'     => $excluded,
+            'head_budgets' => array_values($headBudgets),
+            'counts'       => [
                 'total_candidates' => count($candidates),
                 'eligible'         => count($included),
                 'excluded'         => count($excluded),
                 'budget_warnings'  => $budgetWarningsCount,
+                'budget_notes'     => count(array_filter($included, fn($x) => !empty($x['budget_note']))),
             ],
         ];
     }
@@ -592,6 +729,14 @@ class SalaryGenerationService
         $createdRequisitions = [];
 
         DB::transaction(function () use ($empIds, $eligibleMap, $preview, &$createdRequisitions) {
+            // Name the person behind the writes. Without this header the triggers open an
+            // implicit one and every salary row in the trail reads "(unknown)".
+            Audit::log('created', [
+                'object'  => 'salreq',
+                'objref'  => 'Salary generation for ' . $preview['month'],
+                'remarks' => 'Requisitions generated for ' . count($empIds) . ' employee(s).',
+            ]);
+
             foreach ($empIds as $empId) {
                 if (!$eligibleMap->has($empId)) {
                     continue;
@@ -662,6 +807,9 @@ class SalaryGenerationService
     }
 
     protected array $headStatusCache = [];
+    protected array $hrSubheadCache = [];
+    protected array $inProcessSalaryCache = [];
+    protected ?bool $salaryTaxAuto = null;
 
     /**
      * Evaluate AnyObjectionsOnExp (Legacy AccountChecks.bas:5).
@@ -672,10 +820,31 @@ class SalaryGenerationService
      * @param string|null $sudoHead Sudohead indicator ('CHRF' or null)
      * @param float $amount Amount to spend (salary)
      * @return string|null Returns objection message if exceeded, or null if budget is sufficient
+     *
+     * Objections only. A head that is over its sanction while the HR subhead still covers the
+     * salary is reported by evaluateBudget() as a NOTE, and must never block a release.
      */
-    public function checkObjectionsOnExp(int $fromHeadId, ?int $forHeadId, ?string $sudoHead, float $amount): ?string
+    public function checkObjectionsOnExp(int $fromHeadId, ?int $forHeadId, ?string $sudoHead, float $amount, ?string $salMonth = null): ?string
+    {
+        $r = $this->evaluateBudget($fromHeadId, $forHeadId, $sudoHead, $amount, $salMonth);
+        return !empty($r['objections']) ? implode(' | ', $r['objections']) : null;
+    }
+
+    /**
+     * Budget evaluation split into what blocks and what merely informs, plus the figures
+     * behind the verdict so a screen can show them instead of only a sentence.
+     *
+     * @param string|null $salMonth Month being generated (Y-m-d). When given, salary orders
+     *                              already in process for THIS head and THIS month are added
+     *                              back to the headroom: a month's own run must not block
+     *                              itself once the first few requisitions have been released.
+     * @return array{objections: string[], notes: string[], limits: array}
+     */
+    public function evaluateBudget(int $fromHeadId, ?int $forHeadId, ?string $sudoHead, float $amount, ?string $salMonth = null): array
     {
         $objections = [];
+        $notes = [];
+        $limits = [];
 
         // 1. Check For Head (Project Budget Limit)
         if (empty($sudoHead) && !empty($forHeadId) && (int)$forHeadId > 0) {
@@ -684,16 +853,38 @@ class SalaryGenerationService
                 $this->headStatusCache[$forHeadId] = $this->fis->getHeadStatus($forHeadId);
             }
             $forStatus = $this->headStatusCache[$forHeadId];
-            $prjCanBeSpent = (float)($forStatus->prj_can_be_spent ?? 0);
-            if ($amount > $prjCanBeSpent) {
-                $over = round($amount - $prjCanBeSpent, 2);
-                $headCode = $forStatus->head_code ?? ('Head #' . $forHeadId);
-                $objections[] = "Rs. " . number_format($over) . " above max spent limit for the project ({$headCode})";
-            }
+            $headCode = $forStatus->head_code ?? ('Head #' . $forHeadId);
+
+            // A salary draws on the HR subhead, so an over-spent Equipment / Misc subhead
+            // must not cap it. But the reverse must not bite either: where the HR subhead is
+            // exhausted and the head overall still has room, salaries used to go through and
+            // must keep going through. So the pay is allowed when EITHER limit covers it, and
+            // the one that falls short is reported as a note.
+            $addBack = $this->inProcessSalaryForMonth($forHeadId, $salMonth);
+            $prjHeadLimit = (float)($forStatus->prj_can_be_spent ?? 0) + $addBack;
+            $hrSubheadFor = $this->hrSubheadFor($forHeadId);
+            $hrLimit = $hrSubheadFor !== null ? $hrSubheadFor + $addBack : null;
+
+            [$objection, $note] = $this->budgetVerdict($amount, $hrLimit, $prjHeadLimit, $headCode, 'for');
+            if ($objection) { $objections[] = $objection; }
+            if ($note)      { $notes[] = $note; }
+
+            $limits[] = [
+                'head_id'        => $forHeadId,
+                'head_code'      => $headCode,
+                'scope'          => $hrLimit !== null ? 'HR subhead' : 'project',
+                'limit'          => round($hrLimit ?? $prjHeadLimit, 2),
+                'head_limit'     => round($prjHeadLimit, 2),
+                'amount_checked' => round($amount, 2),
+            ];
         }
 
-        // 2. Check From Head (Effective Head Budget Limit: PCC or CSRF)
-        if (!empty($fromHeadId) && (int)$fromHeadId > 0) {
+        // 2. Check From Head (Effective Head Budget Limit: PCC or CSRF).
+        // When the funding head IS the project head and there is no sudohead, check 1 above
+        // has already applied the identical limit - running it again only repeats the text.
+        $sameHeadAsProject = empty($sudoHead) && !empty($forHeadId) && (int)$forHeadId === (int)$fromHeadId;
+
+        if (!$sameHeadAsProject && !empty($fromHeadId) && (int)$fromHeadId > 0) {
             $fromHeadId = (int)$fromHeadId;
             if (!isset($this->headStatusCache[$fromHeadId])) {
                 $this->headStatusCache[$fromHeadId] = $this->fis->getHeadStatus($fromHeadId);
@@ -709,16 +900,138 @@ class SalaryGenerationService
                     $objections[] = "Rs. " . number_format($over) . " above max spent limit from CSRF ({$headCode})";
                 }
             } else {
-                // PCC / Project Account
-                $pccCanBeSpent = (float)($fromStatus->pcc_can_be_spent ?? 0);
-                if ($amount > $pccCanBeSpent) {
-                    $over = round($amount - $pccCanBeSpent, 2);
-                    $objections[] = "Rs. " . number_format($over) . " above max spent limit from the project ({$headCode})";
-                }
+                // PCC / Project Account.
+                //
+                // A salary is charged to the head's HR subhead (fin.salorders_shd writes
+                // sod_subhead = 'HR'), so the limit that actually applies is the HR
+                // subhead's, not the whole head's. Checking the head meant an over-spent
+                // Equipment subhead blocked salaries even with the HR money untouched.
+                // Add back this month's own salary pipeline for this head.
+                $addBack = $this->inProcessSalaryForMonth($fromHeadId, $salMonth);
+                $pccLimit = (float)($fromStatus->pcc_can_be_spent ?? 0) + $addBack;
+                $hrSubhead = $this->hrSubheadFor($fromHeadId);
+                $hrLimit = $hrSubhead !== null ? $hrSubhead + $addBack : null;
+
+                [$objection, $note] = $this->budgetVerdict($amount, $hrLimit, $pccLimit, $headCode, 'from');
+                if ($objection) { $objections[] = $objection; }
+                if ($note)      { $notes[] = $note; }
+
+                $limits[] = [
+                    'head_id'        => $fromHeadId,
+                    'head_code'      => $headCode,
+                    'scope'          => $hrLimit !== null ? 'HR subhead' : 'project',
+                    'limit'          => round($hrLimit ?? $pccLimit, 2),
+                    'head_limit'     => round($pccLimit, 2),
+                    'amount_checked' => round($amount, 2),
+                ];
             }
         }
 
-        return !empty($objections) ? implode(" | ", $objections) : null;
+        // When the project head and the funding head are the same, both checks produce the
+        // identical sentence - say it once.
+        return [
+            'objections' => array_values(array_unique($objections)),
+            'notes'      => array_values(array_unique($notes)),
+            'limits'     => $limits,
+        ];
+    }
+
+    /**
+     * Whether income tax should be computed at generation instead of entered by hand.
+     */
+    protected function salaryTaxAuto(): bool
+    {
+        if ($this->salaryTaxAuto === null) {
+            $this->salaryTaxAuto = DB::table('cen.globalvars')
+                ->where('gvar_name', 'salary_tax_auto')
+                ->value('gvar_value') === 'True';
+        }
+        return $this->salaryTaxAuto;
+    }
+
+    /**
+     * Decide a budget verdict against two limits that both legitimately apply: the HR subhead
+     * the salary is charged to, and the head's overall sanction.
+     *
+     * Blocks only when BOTH fall short - that keeps it from being stricter than the system was
+     * before the subhead was taken into account. When one covers it and the other does not, the
+     * shortfall is reported as a note, because it is a budgeting problem to reconcile rather
+     * than a reason to withhold someone's pay.
+     *
+     * @return array{0: string|null, 1: string|null} [objection, note]
+     */
+    protected function budgetVerdict(float $amount, ?float $hrLimit, float $headLimit, string $headCode, string $preposition): array
+    {
+        if ($hrLimit === null) {
+            if ($amount > $headLimit) {
+                return ["Rs. " . number_format(round($amount - $headLimit, 2))
+                    . " above max spent limit {$preposition} the project ({$headCode})", null];
+            }
+            return [null, null];
+        }
+
+        $hrShort   = $amount > $hrLimit;
+        $headShort = $amount > $headLimit;
+
+        if ($hrShort && $headShort) {
+            $over = round($amount - max($hrLimit, $headLimit), 2);
+            return ["Rs. " . number_format($over) . " above max spent limit {$preposition} the HR subhead of {$headCode}"
+                . " (and {$headCode} overall)", null];
+        }
+
+        if ($hrShort) {
+            return [null, "{$headCode} overall covers this, but its HR subhead is Rs. "
+                . number_format(round($amount - $hrLimit, 2))
+                . " short - the HR allocation needs topping up from another subhead"];
+        }
+
+        if ($headShort) {
+            return [null, "HR subhead of {$headCode} covers this, but {$headCode} overall is Rs. "
+                . number_format(round($amount - $headLimit, 2))
+                . " past its sanctioned limit (another subhead is over-spent)"];
+        }
+
+        return [null, null];
+    }
+
+    /**
+     * Spendable balance of a head's HR subhead, or null when the head has no subhead
+     * breakdown (then the head-level figure stays the limit).
+     */
+    protected function hrSubheadFor(int $headId): ?float
+    {
+        if (!array_key_exists($headId, $this->hrSubheadCache)) {
+            $this->hrSubheadCache[$headId] = null;
+            foreach ($this->fis->getSubheadBreakdown($headId) as $sub) {
+                if (strcasecmp(trim((string)($sub['name'] ?? '')), 'HR') === 0) {
+                    $this->hrSubheadCache[$headId] = (float) ($sub['can_be_spent'] ?? 0);
+                    break;
+                }
+            }
+        }
+        return $this->hrSubheadCache[$headId];
+    }
+
+    /**
+     * Salary already sitting in process against this head for this same month. It is part of
+     * the run being previewed, so it must not count against the run's own headroom.
+     */
+    protected function inProcessSalaryForMonth(int $headId, ?string $salMonth): float
+    {
+        if (empty($salMonth)) {
+            return 0.0;
+        }
+        $key = $headId . '|' . $salMonth;
+        if (!array_key_exists($key, $this->inProcessSalaryCache)) {
+            $this->inProcessSalaryCache[$key] = (float) DB::table('fin.salorders as sor')
+                ->join('hr.salreqs as srq', 'srq.srq_id', '=', 'sor.sor_srq_id')
+                ->where('sor.sor_effhed_id', $headId)
+                ->where('sor.sor_month', $salMonth)
+                ->where('sor.sor_status', 'Draft')
+                ->where('srq.srq_status', 'In Process')
+                ->sum('sor.sor_salary');
+        }
+        return $this->inProcessSalaryCache[$key];
     }
 
     /**
@@ -731,6 +1044,8 @@ class SalaryGenerationService
         $targetId = ($req->srq_parent && $req->srq_parent > 0) ? (int)$req->srq_parent : (int)$req->srq_id;
 
         return DB::transaction(function () use ($targetId) {
+            Audit::log('released', ['object' => 'salreq', 'objid' => $targetId]);
+
             return HrSalReq::where(function ($q) use ($targetId) {
                 $q->where('srq_id', $targetId)
                   ->orWhere('srq_parent', $targetId);
@@ -758,6 +1073,9 @@ class SalaryGenerationService
             if ($reqs->isEmpty()) {
                 throw new \InvalidArgumentException("Salary requisition {$targetId} not found.");
             }
+
+            Audit::log('created', ['object' => 'salorder', 'objid' => $targetId,
+                'remarks' => 'Salary order(s) raised from requisition group.']);
 
             $createdOrders = [];
             $parentSorId = null;
@@ -910,6 +1228,9 @@ class SalaryGenerationService
                 }
             }
 
+            Audit::log('approved', ['object' => 'salorder', 'objid' => $targetId,
+                'remarks' => 'Commitment raised against the salary head.']);
+
             $commitments = [];
 
             foreach ($orders as $order) {
@@ -977,6 +1298,8 @@ class SalaryGenerationService
                 }
             }
 
+            Audit::log('cancelled', ['object' => 'salreq', 'objid' => $targetId]);
+
             return HrSalReq::where(function ($q) use ($targetId) {
                 $q->where('srq_id', $targetId)
                   ->orWhere('srq_parent', $targetId);
@@ -1012,6 +1335,9 @@ class SalaryGenerationService
             if ($orders->isEmpty()) {
                 throw new \InvalidArgumentException("Salary order {$targetId} not found.");
             }
+
+            Audit::log('cancelled', ['object' => 'salorder', 'objid' => $targetId,
+                'remarks' => $reason ?: null]);
 
             // CRITICAL ALL-OR-NOTHING PRE-FLIGHT CHECK:
             // If ANY order in the group is Fulfilled or linked commitment is Paid, reject entire group with 422.
@@ -1259,7 +1585,10 @@ class SalaryGenerationService
         }
 
         if ($b['arrears'] > 0) {
-            $remarks[] = "Arrears - " . number_format($b['arrears']) . ".";
+            $months = !empty($b['clearance_months'])
+                ? " for " . implode(', ', $b['clearance_months'])
+                : "";
+            $remarks[] = "Arrears - " . number_format($b['arrears']) . "{$months}.";
         }
         if ($b['dues'] > 0) {
             $remarks[] = "Dues - " . number_format($b['dues']) . ".";
@@ -1271,6 +1600,11 @@ class SalaryGenerationService
             }
             if (!empty($b['unpaid']) && $b['unpaid'] > 0) {
                 $parts[] = "unpaid leave " . $b['unpaid'];
+            }
+            // State the absorbed weekend / holiday days explicitly - two absent days
+            // costing four is otherwise impossible for anyone to account for.
+            if (!empty($b['absorbed']) && $b['absorbed'] > 0) {
+                $parts[] = "incl " . $b['absorbed'] . " bridged off-day" . ($b['absorbed'] > 1 ? "s" : "");
             }
             $paren = !empty($parts) ? " (" . implode(", ", $parts) . ")" : "";
             $remarks[] = "Deduction - " . number_format($b['underwork']) . "{$paren}.";

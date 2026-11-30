@@ -89,7 +89,7 @@ class ContractCaseController extends Controller
             })
             ->all();
 
-        // Consolidated attached files (Case Attachments +  if generated)
+        // Consolidated attached files (Case Attachments)
         $enclosuresList = [];
         $imageExts = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
 
@@ -115,35 +115,7 @@ class ContractCaseController extends Controller
             ];
         }
 
-        // Check  (if  schema/table exists and forms are generated for this case)
-        $ = collect();
-        try {
-            $ = DB::table('.case_forms')
-                ->where('case_id', $case->ctc_id)
-                ->where('status', '!=', 'Pending Removal (Archived)')
-                ->orderBy('id')
-                ->get();
-
-            $Enabled = config('.enabled', false);
-            foreach ($ as $hf) {
-                $subAt = !empty($hf->submitted_at) ? \Carbon\Carbon::parse($hf->submitted_at)->format('d M Y, h:i A') : null;
-                $subBy = !empty($hf->submitted_by) ? DB::table('cen.accounts')->where('acc_id', $hf->submitted_by)->value('acc_name') : null;
-                $enclosuresList[] = [
-                    'title'       => ($hf->form_code ? $hf->form_code . ' — ' : '') . ($hf->form_title ?: 'HR Form'),
-                    'filename'    => ($hf->annex ?: 'Form') . ($hf->instance_key && $hf->instance_key !== 'main' ? " ({$hf->instance_key})" : ''),
-                    'source'      => 'HR Case File Form',
-                    'uploaded_by' => $subBy,
-                    'meta'        => ($hf->status ?: 'Draft') . ($subAt ? " ({$subAt})" : ''),
-                    'url'         => $Enabled ? route('.forms.pdf', $hf->id) : null,
-                    'is_image'    => false,
-                    'is_pdf'      => $Enabled,
-                ];
-            }
-        } catch (\Throwable $e) {
-            // Silently ignore if  table does not exist
-        }
-
-        return view('md.contract-cases.print', compact('case', 'remarksList', 'enclosuresList', ''));
+        return view('md.contract-cases.print', compact('case', 'remarksList', 'enclosuresList'));
     }
 
     public function index(Request $request)

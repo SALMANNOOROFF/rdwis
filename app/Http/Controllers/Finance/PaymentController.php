@@ -25,6 +25,26 @@ class PaymentController extends Controller
     }
 
     /**
+     * Sign convention of a commitment: -1 for money going out (Ps, Pt, Rb, Sa, FO, TO),
+     * +1 for money coming in (FI, TI). fin.commitments.cmt_amount and every
+     * fin.transactions row of that commitment carry this sign; a RETURN of money
+     * already disbursed is stored with the opposite sign so it nets off the total.
+     */
+    private function commitmentDirection($commitment): int
+    {
+        $amount = (float)($commitment->cmt_amount ?? 0);
+        if ($amount > 0) {
+            return 1;
+        }
+        if ($amount < 0) {
+            return -1;
+        }
+
+        // cmt_amount of exactly 0 carries no sign: fall back to the type's own direction.
+        return in_array((string)($commitment->cmt_type ?? ''), ['FI', 'TI'], true) ? 1 : -1;
+    }
+
+    /**
      * Commitments Landing (Hub for Purchase Cases and Salary Payroll).
      */
     public function landing()
@@ -352,14 +372,19 @@ class PaymentController extends Controller
         // is pcs_midprice => amount1, pcs_midtax => tax1, pcs_price => amount2 — the same triple
         // fin.transactions stores. pcs_intprice/pcs_inttax are the INITIATION estimate (tax is
         // usually still 0 there), never the sanctioned amount, so they must not be used here.
-        $pa = (float)($commitment->pcs_midprice ?? 0);
-        $pt = (float)($commitment->pcs_midtax ?? 0);
-        $pat = (float)($commitment->pcs_price ?: ($pa + $pt));
+        $pa = abs((float)($commitment->pcs_midprice ?? 0));
+        $pt = abs((float)($commitment->pcs_midtax ?? 0));
+        $pat = abs((float)($commitment->pcs_price ?: ($pa + $pt)));
 
-        // Sum already paid (absolute values since stored negative)
-        $aa = (float)$transactions->sum(fn($t) => abs((float)$t->trn_amount1));
-        $at = (float)$transactions->sum(fn($t) => abs((float)$t->trn_tax1));
-        $aat = (float)$transactions->sum(fn($t) => abs((float)$t->trn_amount2));
+        // fin.transactions stores every instalment SIGNED in the commitment's own direction:
+        // outflow types (Ps/Pt/Rb/Sa/FO/TO) are negative, inflow types (FI/TI) positive — the
+        // same sign cmt_amount carries. A RETURN of money already disbursed is therefore stored
+        // with the OPPOSITE sign, so a signed sum (not sum of absolutes) is what nets a refund
+        // off the paid total. Summing absolutes used to add refunds to "paid" instead.
+        $dir = $this->commitmentDirection($commitment);
+        $aa = $dir * (float)$transactions->sum(fn($t) => (float)$t->trn_amount1);
+        $at = $dir * (float)$transactions->sum(fn($t) => (float)$t->trn_tax1);
+        $aat = $dir * (float)$transactions->sum(fn($t) => (float)$t->trn_amount2);
 
         // Remaining 1
         $ra1 = max(0, $pa - $aa);
@@ -369,6 +394,7 @@ class PaymentController extends Controller
         return view('finance.payments.show', compact(
             'commitment',
             'transactions',
+            'dir',
             'pa',
             'pt',
             'pat',
@@ -414,11 +440,12 @@ class PaymentController extends Controller
         }
 
         $request->validate([
-            'trn_date'     => 'nullable|date|before_or_equal:today',
-            'amount'       => 'nullable|numeric|min:0',
-            'tax'          => 'nullable|numeric|min:0',
-            'is_complete'  => 'nullable|boolean',
-            'cmt_remarks'  => 'nullable|string',
+            'trn_date'       => 'nullable|date|before_or_equal:today',
+            'amount'         => 'nullable|numeric',
+            'tax'            => 'nullable|numeric',
+            'is_complete'    => 'nullable|boolean',
+            'cmt_remarks'    => 'nullable|string',
+            'confirm_return' => 'nullable|boolean',
         ], [
             'trn_date.before_or_equal' => 'The disbursement date cannot be in the future.',
             'trn_date.date'            => 'Please enter a valid disbursement date.',
@@ -428,14 +455,34 @@ class PaymentController extends Controller
             'tax'      => 'tax amount',
         ]);
 
-        $hasAmount = $request->filled('amount') && (float)$request->amount > 0;
-        $hasTax = $request->filled('tax') && (float)$request->tax > 0;
+        $amount = (float)($request->amount ?? 0);
+        $tax = (float)($request->tax ?? 0);
+        $installmentTotal = $amount + $tax;
+
+        $hasAmount = $request->filled('amount') && abs($amount) > 0.004;
+        $hasTax = $request->filled('tax') && abs($tax) > 0.004;
         $isComplete = $request->boolean('is_complete');
         $remarks = $request->input('cmt_remarks');
+
+        // A MINUS figure means money already disbursed has come back (a return / refund).
+        // It is booked as an ordinary instalment carrying the opposite sign, so it nets off
+        // the paid total instead of adding to it.
+        $isReturn = $installmentTotal < -0.004;
 
         // Check if nothing to do
         if (!$hasAmount && !$hasTax && !$isComplete && $remarks === $commitment->cmt_remarks) {
             return back()->with('error', 'Please enter a payment amount or select Close Commitment.');
+        }
+
+        // Amount and tax must point the same way: a return is a return of both, never a
+        // payment on one line and a refund on the other.
+        if ($hasAmount && $hasTax && ($amount < 0) !== ($tax < 0)) {
+            return back()->with('error', 'Amount and tax must both be positive (a payment) or both negative (a return). Record them as two separate entries if they really move in opposite directions.');
+        }
+
+        // A mixed pair that still nets out (e.g. amount 100, tax -100) is not a meaningful entry.
+        if (($hasAmount || $hasTax) && abs($installmentTotal) <= 0.004) {
+            return back()->with('error', 'The installment total works out to zero. Enter a positive figure to pay, or a minus figure to return money.');
         }
 
         // If payment values are provided, date is required
@@ -443,19 +490,31 @@ class PaymentController extends Controller
             return back()->with('error', 'Disbursement date is required when adding a payment installment.');
         }
 
-        $amount = (float)($request->amount ?? 0);
-        $tax = (float)($request->tax ?? 0);
-        $installmentTotal = $amount + $tax;
+        // A return must be confirmed explicitly — the browser dialog sets this, so a stray
+        // minus sign can never be posted straight through.
+        if ($isReturn && !$request->boolean('confirm_return')) {
+            return back()->with('error', 'Returning PKR ' . number_format(abs($installmentTotal), 2)
+                . ' was not confirmed. Enter the minus figure again and confirm the return when asked.');
+        }
 
         // Remaining balance check. The sanctioned total is TAX-INCLUSIVE (pcs_price =
         // pcs_midprice + pcs_midtax), whereas cmt_amount is PRE-tax for transtype 1
         // (Queries/aud_chk_purcases-commitments.sql). Capping an amount+tax installment
         // against cmt_amount would reject every legitimate full settlement of a taxed case.
+        $dir = $this->commitmentDirection($commitment);
         $currentTransactions = DB::table('fin.transactions')->where('trn_cmt_id', $cmt_id)->get();
-        $totalAlreadyPaid = (float)$currentTransactions->sum(fn($t) => abs((float)$t->trn_amount2));
-        $sanctionedTotal = (float)($commitment->pcs_price
-            ?: (abs((float)$commitment->cmt_amount) + (float)($commitment->pcs_midtax ?? 0)));
+        $totalAlreadyPaid = $dir * (float)$currentTransactions->sum(fn($t) => (float)$t->trn_amount2);
+        $sanctionedTotal = abs((float)($commitment->pcs_price
+            ?: (abs((float)$commitment->cmt_amount) + (float)($commitment->pcs_midtax ?? 0))));
         $remainingBalance = max(0, $sanctionedTotal - $totalAlreadyPaid);
+
+        // You cannot hand back more than has actually gone out on this commitment.
+        if ($isReturn && ($totalAlreadyPaid + $installmentTotal) < -0.50) {
+            return back()->with('error', 'Return of PKR ' . number_format(abs($installmentTotal), 2)
+                . ' is more than the PKR ' . number_format($totalAlreadyPaid, 2)
+                . ' disbursed on this commitment. Reduce the figure to PKR '
+                . number_format(max(0, $totalAlreadyPaid), 2) . ' or less.');
+        }
 
         // Legacy never blocked an over-payment; Queries/aud_chk_purcases-transactions.sql only
         // *flags* anything outside ±10% of the sanctioned figure, and real history has 112
@@ -474,19 +533,21 @@ class PaymentController extends Controller
         $overSanction = $installmentTotal > 0 && $sanctionedTotal > 0
             && $paidAfterThis > ($sanctionedTotal + 0.50);
 
-        DB::transaction(function () use ($cmt_id, $commitment, $request, $amount, $tax, $installmentTotal, $isComplete, $remarks) {
+        DB::transaction(function () use ($cmt_id, $commitment, $request, $dir, $amount, $tax, $installmentTotal, $isComplete, $remarks) {
             // 1. Insert transaction if amount/tax was entered
-            if ($installmentTotal > 0) {
+            if (abs($installmentTotal) > 0.004) {
                 $lastSeq = DB::table('fin.transactions')
                     ->where('trn_cmt_id', $cmt_id)
                     ->max('trn_seq') ?? 0;
 
+                // Signed in the commitment's own direction: a payment keeps cmt_amount's sign,
+                // a return (the operator typed a minus figure) gets the opposite one.
                 DB::table('fin.transactions')->insert([
                     'trn_cmt_id'    => $cmt_id,
                     'trn_date'      => $request->trn_date,
-                    'trn_amount1'   => -1 * abs($amount),
-                    'trn_tax1'      => -1 * abs($tax),
-                    'trn_amount2'   => -1 * abs($installmentTotal),
+                    'trn_amount1'   => $dir * $amount,
+                    'trn_tax1'      => $dir * $tax,
+                    'trn_amount2'   => $dir * $installmentTotal,
                     'trn_balance'   => 0,
                     'trn_seq'       => $lastSeq + 1,
                     'trn_transtype' => $commitment->pcs_transtype ?? 1,
@@ -529,9 +590,15 @@ class PaymentController extends Controller
             }
         });
 
-        $msg = $installmentTotal > 0
-            ? 'Payment transaction of PKR ' . number_format($installmentTotal, 2) . ' recorded successfully.'
-            : 'Commitment updated successfully.';
+        if ($isReturn) {
+            $msg = 'Return of PKR ' . number_format(abs($installmentTotal), 2)
+                . ' recorded. Total paid on this commitment is now PKR ' . number_format($paidAfterThis, 2)
+                . ', leaving PKR ' . number_format(max(0, $sanctionedTotal - $paidAfterThis), 2) . ' outstanding.';
+        } elseif ($installmentTotal > 0) {
+            $msg = 'Payment transaction of PKR ' . number_format($installmentTotal, 2) . ' recorded successfully.';
+        } else {
+            $msg = 'Commitment updated successfully.';
+        }
 
         if ($isComplete) {
             $msg .= ' Commitment marked as Paid.';

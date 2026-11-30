@@ -153,6 +153,10 @@
     $currentStage = $purchase->currentSubstatus?->pss_stage ?? 'Division';
     $isFinalized = in_array(strtolower(trim($purchase->pcs_status)), ['approved', 'rejected', 'cancelled', 'not approved', 'fulfilled', 'completed']);
 
+    // Pt = Incidental Expenditure, procured from a single vendor without a comparative
+    // statement. It still has ONE quotation, so it uses the same quotation editor as Ps.
+    $isPtCase = strtolower(trim((string)($purchase->pcs_type ?? ''))) === 'pt';
+
     $isFinanceUser = in_array($userArea, ['fin', 'finance'], true) || (Auth::user()?->acc_username === 'superadminrdw');
     $hasReversed  = $purchase->decisions->where('pdec_action', 'reverse_case')->isNotEmpty();
     $canReverse   = $isFinanceUser && in_array(strtolower(trim($purchase->pcs_status)), ['approved', 'fulfilled', 'completed', 'partially fulfilled', 'closed'], true);
@@ -438,6 +442,11 @@
 .pc-edit-wrap.is-editing .pc-plus-btn.edit-only { display: inline-flex !important; }
 .pc-edit-wrap.is-editing th.edit-only,
 .pc-edit-wrap.is-editing td.edit-only { display: table-cell !important; }
+/* An edit-only block that is collapsed until its own button opens it. The rules above
+   force edit-only elements visible with !important, so the closed state needs the same
+   weight to win. */
+.pc-edit-wrap .edit-only.pc-collapsed,
+.pc-edit-wrap.is-editing .edit-only.pc-collapsed { display: none !important; }
 .pc-edit-wrap.is-editing .view-only { display: none !important; }
 
 .pc-edit-toggle-btn { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; }
@@ -924,11 +933,26 @@
                                     </div>
 
                                     {{-- Case Financials Card (Placed below Case Details on Left Side) --}}
+                                    @php
+                                        // The rate the case effectively carries today, so the tax panel opens
+                                        // on what is stored rather than on a hard-coded 18%.
+                                        $taxTypeNow    = $initSst > 0 ? 'SST' : 'GST';
+                                        $taxPercentNow = $initBase > 0
+                                            ? round((($initSst + $initGst) / $initBase) * 100, 2)
+                                            : 0.0;
+                                    @endphp
                                     <div class="mt-3 p-3 rajdhani" style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.03); max-width: 400px;">
-                                        <div class="d-flex align-items-center mb-2 pb-1" style="border-bottom: 1px solid #e2e8f0;">
+                                        <div class="d-flex align-items-center justify-content-between mb-2 pb-1" style="border-bottom: 1px solid #e2e8f0;">
                                             <h6 class="rajdhani text-primary font-weight-bold mb-0" style="font-size: 13px; font-weight: 800; letter-spacing: 0.8px;">
                                                 <i class="fas fa-file-invoice-dollar mr-1"></i> CASE FINANCIALS
                                             </h6>
+                                            @if($canEdit)
+                                                <button type="button" class="btn btn-xs btn-outline-primary rajdhani font-weight-bold py-0 edit-only" id="pcTaxToggleBtn"
+                                                        style="font-size: 9.5px; padding: 1px 7px; border-radius: 4px; font-weight: 700; white-space: nowrap;"
+                                                        title="Change the tax applied to this case">
+                                                    <i class="fas fa-percent mr-1"></i> <span id="pcTaxBadgeLabel">{{ $taxPercentNow > 0 ? $taxTypeNow . ' ' . rtrim(rtrim(number_format($taxPercentNow, 2), '0'), '.') . '%' : 'NO TAX' }}</span>
+                                                </button>
+                                            @endif
                                         </div>
                                         <div class="w-100 rajdhani" style="display: grid; grid-template-columns: auto 1fr; gap: 3px 20px; text-align: left;">
                                             <div class="text-muted font-weight-bold" style="font-size: 12px;">Price</div>
@@ -943,6 +967,49 @@
                                             <div class="text-success font-weight-bold border-top pt-1" style="font-size: 13px; border-color: #cbd5e1 !important; color: #16a34a !important;">TOTAL</div>
                                             <div class="text-success font-weight-bold text-right border-top pt-1" id="pcSummaryTotal" style="font-size: 16px; font-weight: 900; border-color: #cbd5e1 !important; color: #16a34a !important;">{{ number_format($initTot, 2) }}</div>
                                         </div>
+
+                                        @if($canEdit)
+                                            {{-- Tax settings: which tax this case carries and at what rate. Stored as an
+                                                 amount, then rescaled to the new base on every later item edit, so the
+                                                 choice made here survives price changes. --}}
+                                            <div class="edit-only pc-collapsed mt-3 pt-2" id="pcTaxPanel" style="border-top: 1px dashed #cbd5e1;">
+                                                <div class="d-flex align-items-center mb-2" style="font-size: 11px; font-weight: 800; color: #475569; letter-spacing: 0.6px;">
+                                                    <i class="fas fa-percent mr-1 text-primary"></i> TAX ON THIS CASE
+                                                </div>
+                                                <div class="d-flex align-items-end flex-wrap" style="gap: 8px;">
+                                                    <div style="flex: 0 0 90px;">
+                                                        <label class="d-block mb-1 text-muted font-weight-bold" style="font-size: 10px;">TYPE</label>
+                                                        <select id="pcTaxTypeInput" class="form-control form-control-sm" style="height: 30px; font-size: 12px;">
+                                                            <option value="GST" {{ $taxTypeNow === 'GST' ? 'selected' : '' }}>GST</option>
+                                                            <option value="SST" {{ $taxTypeNow === 'SST' ? 'selected' : '' }}>SST</option>
+                                                        </select>
+                                                    </div>
+                                                    <div style="flex: 0 0 80px;">
+                                                        <label class="d-block mb-1 text-muted font-weight-bold" style="font-size: 10px;">RATE %</label>
+                                                        <input type="number" id="pcTaxPercentInput" class="form-control form-control-sm text-right"
+                                                               value="{{ rtrim(rtrim(number_format($taxPercentNow, 2, '.', ''), '0'), '.') ?: '0' }}"
+                                                               min="0" max="100" step="0.01" style="height: 30px; font-size: 12px;">
+                                                    </div>
+                                                    <button type="button" class="btn btn-sm text-white font-weight-bold rajdhani px-3" id="pcTaxApplyBtn"
+                                                            style="height: 30px; font-size: 11.5px; border-radius: 6px; background-color: var(--rd-accent, #5F7858) !important; border: none;">
+                                                        <i class="fas fa-check mr-1"></i> APPLY
+                                                    </button>
+                                                    <button type="button" class="btn btn-sm btn-outline-danger font-weight-bold rajdhani px-2" id="pcTaxRemoveBtn"
+                                                            style="height: 30px; font-size: 11.5px; border-radius: 6px;" title="Set the rate to 0 and drop the tax line">
+                                                        NO TAX
+                                                    </button>
+                                                </div>
+                                                <div class="d-flex flex-wrap mt-2" style="gap: 5px;">
+                                                    @foreach([18, 17, 16, 15, 13, 5] as $preset)
+                                                        <button type="button" class="btn btn-xs btn-outline-secondary pc-tax-preset rajdhani font-weight-bold"
+                                                                data-percent="{{ $preset }}" style="font-size: 10px; padding: 1px 7px; border-radius: 4px;">{{ $preset }}%</button>
+                                                    @endforeach
+                                                </div>
+                                                <div class="small text-muted mt-2" style="font-size: 10.5px; line-height: 1.5;">
+                                                    <i class="fas fa-info-circle mr-1"></i> Applied to the case base price. It stays on the case when you edit an item price afterwards.
+                                                </div>
+                                            </div>
+                                        @endif
                                     </div>
                                 </div>
                             </div>
@@ -1315,6 +1382,18 @@
                                     </button>
                                 @endif
 
+                                {{-- Edit the vendor's quotation: same grid editor the Ps case uses, with a
+                                     single vendor column. Entering prices here feeds the case items, the
+                                     case tax and the case total in one go. --}}
+                                @if($canAddQuotes)
+                                    <button type="button" class="btn btn-sm btn-outline-primary font-weight-bold rajdhani px-2.5 py-0.5 ml-1 edit-only"
+                                            data-toggle="modal" data-target="#pcAddQuoteModal"
+                                            style="font-size: 11px; border-radius: 6px;"
+                                            title="Enter or edit the vendor's quoted prices">
+                                        <i class="fas fa-pen mr-1"></i> {{ $incidentalQuote && $quotesCount ? 'Edit Quotation' : 'Add Quotation' }}
+                                    </button>
+                                @endif
+
                                 {{-- Upload / Replace Quote File Button (Shown only when in edit mode) --}}
                                 @if($canEdit)
                                     <input type="file" id="pcIncidentalQuoteFileInput" class="d-none" data-qte-id="{{ $incidentalQuote?->qte_id ?? 0 }}" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx">
@@ -1621,7 +1700,7 @@
 
 <div id="pcGlobalFirmDropdown"></div>
 
-@if($canAddQuotes && $isPsCase)
+@if($canAddQuotes && ($isPsCase || $isPtCase))
 
 <div class="modal fade" id="pcAddQuoteModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-centered" style="max-width: 98%;">
@@ -1632,7 +1711,7 @@
                 <div class="d-flex align-items-center flex-grow-1">
                     <i class="fas fa-file-invoice-dollar mr-2 text-primary" style="font-size: 18px;"></i>
                     <div>
-                        <h6 class="modal-title font-weight-bold mb-0 rajdhani" style="color: var(--rd-text1); font-size: 14px; letter-spacing: 1px;">Add Quotations</h6>
+                        <h6 class="modal-title font-weight-bold mb-0 rajdhani" style="color: var(--rd-text1); font-size: 14px; letter-spacing: 1px;">{{ $isPtCase ? 'Vendor Quotation' : 'Add Quotations' }}</h6>
                         <div class="small text-muted" style="font-size: 10px;">Group: <span class="text-primary font-weight-bold">{{ $purchase->pcs_title }}</span> | ID: <span class="text-primary font-weight-bold">PC-{{ $purchase->pcs_id }}</span></div>
                     </div>
                 </div>
@@ -1657,7 +1736,10 @@
                     </div>
                 </div>
                 <div class="d-flex gap-2">
-                    <button type="button" class="btn btn-primary btn-sm font-weight-bold px-3" id="pcAddVendorColBtn" style="height: 30px; font-size: 12px;"><i class="fas fa-user-plus mr-1"></i> Add Vendor</button>
+                    @unless($isPtCase)
+                        {{-- A Pt case is single-vendor by definition: no second column to add. --}}
+                        <button type="button" class="btn btn-primary btn-sm font-weight-bold px-3" id="pcAddVendorColBtn" style="height: 30px; font-size: 12px;"><i class="fas fa-user-plus mr-1"></i> Add Vendor</button>
+                    @endunless
                     <button type="button" class="close ml-2 text-dark" data-dismiss="modal">&times;</button>
                 </div>
 
@@ -2611,6 +2693,11 @@ document.addEventListener('DOMContentLoaded', function() {
         $snapshot = [
             'pcs_id' => (int) $purchase->pcs_id,
             'pcs_title' => (string) $purchase->pcs_title,
+            // Same two keys the controller's snapshot() carries, so the tax panel and
+            // the quotation modal open on the case's real rate on the FIRST page load,
+            // not only after an AJAX save has refreshed the state.
+            'tax_type' => $taxTypeNow,
+            'tax_percent' => $taxPercentNow,
             'pcs_type' => (string) ($purchase->pcs_type ?: 'Ps'),
             'pcs_subhead' => (string) ($purchase->subhead_display ?: 'Equipment'),
             'pcs_frm_id' => (int) ($purchase->pcs_frm_id ?? 0),
@@ -3113,16 +3200,30 @@ document.addEventListener('DOMContentLoaded', function() {
         const items = [...(state.items || [])].sort((a, b) => (a.pci_serial ?? 0) - (b.pci_serial ?? 0));
         const qi = state.quote_items || {};
 
-        // Initialize modalVendors from state.quotes if empty
+        // Initialize modalVendors from state.quotes if empty.
+        // A saved quote with NO stored lines is the single-vendor (Pt) case: the awarded
+        // vendor was recorded without ever being priced here. Seed its column from the
+        // case's own item prices so what the items grid shows is what this editor opens
+        // with. A brand-new unsaved column (id null) stays blank on purpose.
         if (modalVendors.length === 0 && (state.quotes || []).length > 0) {
-            modalVendors = (state.quotes || []).map(q => ({
-                id: q.qte_id,
-                firm_name: q.firm_name,
-                prices: qi[String(q.qte_id)] || {},
-                file: null,
-                existing_file_path: q.attachment_path,
-                existing_file_name: q.attachment_name
-            }));
+            modalVendors = (state.quotes || []).map(q => {
+                let prices = qi[String(q.qte_id)] || {};
+                if (Object.keys(prices).length === 0) {
+                    prices = {};
+                    items.forEach(it => {
+                        const p = parseFloat(it.pci_price || 0);
+                        if (p > 0) prices[it.pci_id] = p;
+                    });
+                }
+                return {
+                    id: q.qte_id,
+                    firm_name: q.firm_name,
+                    prices: prices,
+                    file: null,
+                    existing_file_path: q.attachment_path,
+                    existing_file_name: q.attachment_name
+                };
+            });
         }
         if (modalVendors.length === 0) {
             modalVendors.push({ id: null, firm_name: '', prices: {}, file: null, existing_file_path: null, existing_file_name: null });
@@ -3427,6 +3528,7 @@ document.addEventListener('DOMContentLoaded', function() {
         renderRemarks();
         renderFiles();
         renderPriceBreakdown();
+        renderTaxPanel();
         if (state.pcs_subhead) {
             const shView = document.getElementById('pcSubheadView');
             if (shView) shView.textContent = state.pcs_subhead;
@@ -4654,8 +4756,116 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     $(document).on('shown.bs.modal', '#pcAddQuoteModal', function () {
+        // Reopen on the rate the case already carries, not on a hard-coded 18%.
+        // A case that has never been priced has no rate to carry, so it keeps the
+        // 18% GST default rather than opening at 0%.
+        const tType = document.getElementById('pcGlobalTaxType');
+        const tPct  = document.getElementById('pcGlobalTaxPercent');
+        const priced = parseFloat(state.pcs_intprice || 0) > 0;
+        if (tType) tType.value = (state.tax_type === 'SST') ? 'SST' : 'GST';
+        if (tPct)  tPct.value  = priced ? Number(state.tax_percent || 0) : 18;
+
         modalVendors = []; // Reset and reload
         renderMultiQuoteModal();
+    });
+
+    /* ---------------- Case tax settings (next to CASE FINANCIALS) ---------------- */
+
+    function taxLabel(type, percent) {
+        const p = Number(percent || 0);
+        if (p <= 0) return 'NO TAX';
+        return `${type === 'SST' ? 'SST' : 'GST'} ${parseFloat(p.toFixed(2))}%`;
+    }
+
+    function renderTaxPanel() {
+        const badge = document.getElementById('pcTaxBadgeLabel');
+        if (!badge) return;
+
+        const base = parseFloat(state.pcs_intprice || 0);
+        const sst  = parseFloat(state.pcs_inttax || 0);
+        const gst  = parseFloat(state.pcs_midtax || 0);
+        const type = sst > 0 ? 'SST' : 'GST';
+        const pct  = base > 0 ? ((sst + gst) / base) * 100 : 0;
+
+        badge.textContent = taxLabel(type, pct);
+
+        const typeInput = document.getElementById('pcTaxTypeInput');
+        const pctInput  = document.getElementById('pcTaxPercentInput');
+        const panel     = document.getElementById('pcTaxPanel');
+        // Only refill while the panel is closed, so a rate being typed is not overwritten.
+        if (panel && panel.classList.contains('pc-collapsed')) {
+            if (typeInput) typeInput.value = type;
+            if (pctInput)  pctInput.value  = parseFloat(pct.toFixed(2));
+        }
+    }
+
+    $(document).on('click', '#pcTaxToggleBtn', function () {
+        const panel = document.getElementById('pcTaxPanel');
+        if (!panel) return;
+        panel.classList.toggle('pc-collapsed');
+        if (!panel.classList.contains('pc-collapsed')) {
+            document.getElementById('pcTaxPercentInput')?.focus();
+        }
+    });
+
+    $(document).on('click', '.pc-tax-preset', function () {
+        const pctInput = document.getElementById('pcTaxPercentInput');
+        if (pctInput) pctInput.value = this.getAttribute('data-percent');
+    });
+
+    async function applyCaseTax(type, percent) {
+        const fd = new FormData();
+        fd.append('op', 'save_tax');
+        fd.append('tax_type', type);
+        fd.append('tax_percent', percent);
+        fd.append('_token', @json(csrf_token()));
+
+        const json = await postForm(fd);
+        updateState(json);
+        renderAll();
+        toast(json.message || 'Tax updated.');
+    }
+
+    $(document).on('click', '#pcTaxApplyBtn', async function () {
+        if (!ensureEditing()) return;
+        const btn = this;
+        const type = document.getElementById('pcTaxTypeInput')?.value || 'GST';
+        const percent = parseFloat(document.getElementById('pcTaxPercentInput')?.value || 0);
+
+        if (isNaN(percent) || percent < 0 || percent > 100) {
+            toast('Enter a tax rate between 0 and 100.');
+            return;
+        }
+
+        btn.disabled = true;
+        const orig = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+        try {
+            await applyCaseTax(type, percent);
+            document.getElementById('pcTaxPanel')?.classList.add('pc-collapsed');
+        } catch (err) {
+            toast(err.message || 'Could not update the tax.');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = orig;
+        }
+    });
+
+    $(document).on('click', '#pcTaxRemoveBtn', async function () {
+        if (!ensureEditing()) return;
+        const btn = this;
+        btn.disabled = true;
+        try {
+            const type = document.getElementById('pcTaxTypeInput')?.value || 'GST';
+            await applyCaseTax(type, 0);
+            const pctInput = document.getElementById('pcTaxPercentInput');
+            if (pctInput) pctInput.value = 0;
+            document.getElementById('pcTaxPanel')?.classList.add('pc-collapsed');
+        } catch (err) {
+            toast(err.message || 'Could not remove the tax.');
+        } finally {
+            btn.disabled = false;
+        }
     });
 
     document.getElementById('pcRemarksForm')?.addEventListener('submit', async function(e) {

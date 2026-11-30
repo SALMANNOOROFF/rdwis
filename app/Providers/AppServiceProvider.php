@@ -33,10 +33,6 @@ class AppServiceProvider extends ServiceProvider
             $projects = $service->allocations($case);
             $view->with('allocatedProjects', $projects)
                 ->with('projectHiredCounts', $service->hiredCounts($projects));
-
-            // Self-healing: generate HR Policy forms for editable cases that have
-            // none yet (e.g. created before the  schema was migrated).
-            app(\App\Services\\FormGenerationService::class)->ensureForms($case);
         });
 
         if (str_starts_with((string) config('app.url'), 'https://') || request()->server('HTTP_X_FORWARDED_PROTO') === 'https') {

@@ -100,6 +100,18 @@
             <span id="cnt-budget-warnings-badge" class="badge badge-warning text-dark ml-2 px-2 py-1 shadow-sm" style="display:none; background: #fef08a; border: 1px solid #facc15;">
               <i class="fas fa-exclamation-triangle text-danger mr-1"></i> <strong id="cnt-budget-warnings">0</strong> budget warning(s)
             </span>
+            <span id="cnt-budget-notes-badge" class="badge ml-2 px-2 py-1 shadow-sm" style="display:none; background: #dbeafe; border: 1px solid #93c5fd; color: #1e40af;">
+              <i class="fas fa-info-circle mr-1"></i> <strong id="cnt-budget-notes">0</strong> budget note(s)
+            </span>
+          </div>
+
+          {{-- Salary draws on each head's HR subhead, so that is the balance to show.
+               The head's overall figure sits beside it because the two can disagree. --}}
+          <div id="head-budget-panel" class="mt-2" style="display:none;">
+            <div class="small text-muted font-weight-bold mb-1" style="font-size: 11px; letter-spacing: 0.4px;">
+              SALARY BUDGET AVAILABLE
+            </div>
+            <div id="head-budget-list" class="d-flex flex-wrap" style="gap: 8px;"></div>
           </div>
         </div>
         <div>
@@ -259,6 +271,45 @@
       });
     }
 
+    // Shows, per head in this run, the HR-subhead money a salary actually draws on, the
+    // total this run would charge to it, and the head's overall figure when the two differ.
+    function renderHeadBudgets(budgets) {
+      const $list = $('#head-budget-list');
+      $list.empty();
+
+      if (!budgets.length) {
+        $('#head-budget-panel').hide();
+        return;
+      }
+
+      budgets.forEach(function (h) {
+        const available = Number(h.available || 0);
+        const headAvailable = Number(h.head_available || 0);
+        const committed = Number(h.committed || 0);
+        const left = available - committed;
+
+        const tone = left < 0
+          ? { bg: '#fee2e2', br: '#fca5a5', fg: '#b91c1c' }
+          : (left < committed ? { bg: '#fef3c7', br: '#fcd34d', fg: '#b45309' }
+                              : { bg: '#dcfce7', br: '#86efac', fg: '#15803d' });
+
+        const headLine = Math.round(headAvailable) !== Math.round(available)
+          ? `<div style="font-size: 10.5px; opacity: 0.85;">head overall: ${headAvailable.toLocaleString()}</div>`
+          : '';
+
+        $list.append(`
+          <div class="px-2 py-1" style="background: ${tone.bg}; border: 1px solid ${tone.br}; color: ${tone.fg}; border-radius: 4px; font-size: 11.5px; line-height: 1.35;">
+            <div class="font-weight-bold font-monospace" style="letter-spacing: 0.4px;">${h.head_code || '-'}</div>
+            <div><strong>${available.toLocaleString()}</strong> <span style="opacity: 0.8;">${h.scope || 'available'}</span></div>
+            <div style="font-size: 10.5px; opacity: 0.85;">this run: ${committed.toLocaleString()} &rarr; left ${left.toLocaleString()}</div>
+            ${headLine}
+          </div>
+        `);
+      });
+
+      $('#head-budget-panel').fadeIn();
+    }
+
     function renderPreviewResults(data) {
       const included = data.included || [];
       const excluded = data.excluded || [];
@@ -275,6 +326,15 @@
       } else {
         $('#cnt-budget-warnings-badge').hide();
       }
+
+      if (counts.budget_notes && counts.budget_notes > 0) {
+        $('#cnt-budget-notes').text(counts.budget_notes);
+        $('#cnt-budget-notes-badge').fadeIn();
+      } else {
+        $('#cnt-budget-notes-badge').hide();
+      }
+
+      renderHeadBudgets(data.head_budgets || []);
 
       // Populate Eligible Candidates Table
       const $tbody = $('#eligible-candidates-tbody');
@@ -295,13 +355,26 @@
             ? '<span class="badge badge-success px-2 py-1"><i class="fas fa-university mr-1"></i> ' + b.bnkaccdetail + '</span>'
             : '<span class="badge badge-secondary px-2 py-1"><i class="fas fa-money-check mr-1"></i> ' + (b.bnkaccdetail || 'Pay by Cheque') + '</span>';
 
-          const budgetWarningHtml = item.budget_objection ? `
+          // An objection means the budget does not cover the pay. A note means it does, but
+          // something about the allocation needs attention - deliberately a different colour
+          // so nobody reads an accounting remark as a reason to hold someone's salary.
+          const budgetObjectionHtml = item.budget_objection ? `
             <div class="mt-1">
-              <span class="badge badge-warning text-dark font-weight-bold px-2 py-1 shadow-sm" style="background: #fef08a; border: 1px solid #facc15; font-size: 11px; white-space: normal; text-align: left;" title="Budget Objection">
+              <span class="badge badge-warning text-dark font-weight-bold px-2 py-1 shadow-sm" style="background: #fef08a; border: 1px solid #facc15; font-size: 11px; white-space: normal; text-align: left;" title="Budget Objection - budget does not cover this salary">
                 <i class="fas fa-exclamation-triangle text-danger mr-1"></i> ${item.budget_objection}
               </span>
             </div>
           ` : '';
+
+          const budgetNoteHtml = item.budget_note ? `
+            <div class="mt-1">
+              <span class="badge px-2 py-1" style="background: #dbeafe; border: 1px solid #93c5fd; color: #1e40af; font-size: 11px; white-space: normal; text-align: left; font-weight: 500;" title="For information - this salary is payable">
+                <i class="fas fa-info-circle mr-1"></i> ${item.budget_note}
+              </span>
+            </div>
+          ` : '';
+
+          const budgetWarningHtml = budgetObjectionHtml + budgetNoteHtml;
 
           const isClearance = item.generation_type === 'clearance';
           const isArrearsOnly = item.generation_type === 'arrears_only' || item.is_arrears_only;

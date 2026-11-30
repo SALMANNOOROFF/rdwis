@@ -205,16 +205,23 @@ class SalaryController extends Controller
             ->get();
 
         $objections = [];
+        $notes = [];
         foreach ($groupReqs as $gr) {
             $effectiveHeadId = (int)($gr->srq_effhed_id ?: $gr->srq_hed_id);
-            $obj = $this->salaryService->checkObjectionsOnExp(
+            // Pass the month so this month's own released salaries are not counted against
+            // the headroom the same month's release is being checked against.
+            $budget = $this->salaryService->evaluateBudget(
                 $effectiveHeadId,
                 $effectiveHeadId,
                 $gr->srq_sudohed,
-                (float)$gr->srq_salary
+                (float)$gr->srq_salary,
+                $gr->srq_month
             );
-            if ($obj) {
+            foreach ($budget['objections'] as $obj) {
                 $objections[] = "Employee {$gr->srq_empnamecomp} ({$gr->srq_emp_id}): {$obj}";
+            }
+            foreach ($budget['notes'] as $note) {
+                $notes[] = $note;
             }
         }
 
@@ -225,7 +232,16 @@ class SalaryController extends Controller
         $this->salaryService->releaseRequisitions($targetId);
         $orders = $this->salaryService->createSalaryOrders($targetId);
 
-        return back()->with('success', "Salary requisition #{$targetId} and split parts released to In Process and " . count($orders) . " Draft Salary Order(s) created for Finance.");
+        $message = "Salary requisition #{$targetId} and split parts released to In Process and " . count($orders) . " Draft Salary Order(s) created for Finance.";
+
+        // The HR money covered it, but the head is past its overall sanction. Said after the
+        // event because it is the head's problem to reconcile, not a reason to withhold pay.
+        if (!empty($notes)) {
+            return back()->with('success', $message)
+                ->with('info', implode(' | ', array_unique($notes)));
+        }
+
+        return back()->with('success', $message);
     }
 
     /**

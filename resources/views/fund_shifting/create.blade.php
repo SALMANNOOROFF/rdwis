@@ -145,6 +145,9 @@
                                                         </span>
                                                         <span class="indicator-val text-success" id="from_avail_val">Rs. 0</span>
                                                     </div>
+                                                    <div class="small text-danger mt-1 d-none" id="fromOverspentNote" style="font-size: 10.5px; line-height: 1.5;">
+                                                        <i class="fas fa-exclamation-triangle mr-1"></i> This subhead is already overspent, so nothing can be shifted out of it.
+                                                    </div>
                                                 </div>
                                             </div>
                                         </div>
@@ -202,7 +205,7 @@
                                             <span class="font-weight-800 text-dark" style="font-size: 0.95rem;">
                                                 <i class="fas fa-balance-scale text-primary mr-1"></i> Live Allocation Impact (Before vs After Approval)
                                             </span>
-                                            <span class="badge badge-success px-2 py-1 font-weight-bold">Net Budget Preserved</span>
+                                            <span class="badge badge-success px-2 py-1 font-weight-bold" id="prev_balance_badge">Net Budget Preserved</span>
                                         </div>
 
                                         <div class="table-responsive">
@@ -233,7 +236,30 @@
                                                         <td class="text-right font-weight-800 text-dark" id="prev_to_after">Rs. 0</td>
                                                     </tr>
                                                 </tbody>
+                                                {{-- The project's own bottom line: shifting only moves money between
+                                                     subheads, so this total must come out unchanged and never negative. --}}
+                                                <tfoot>
+                                                    <tr style="background: #f8fafc;">
+                                                        <th class="font-weight-800 text-dark">
+                                                            <i class="fas fa-layer-group mr-1 text-primary"></i> Total Project Allocation
+                                                        </th>
+                                                        <th class="text-right font-weight-700" id="prev_total_before">Rs. 0</th>
+                                                        <th class="text-center font-weight-bold text-muted" id="prev_total_shift">Rs. 0.00</th>
+                                                        <th class="text-right font-weight-800" id="prev_total_after">Rs. 0</th>
+                                                    </tr>
+                                                    <tr id="prev_sanctioned_row">
+                                                        <th class="font-weight-600 text-muted" style="font-size: 0.82rem;">
+                                                            Sanctioned Allocation of this Project Head
+                                                        </th>
+                                                        <th colspan="3" class="text-right font-weight-700 text-muted" id="prev_head_alloc" style="font-size: 0.82rem;">Rs. 0</th>
+                                                    </tr>
+                                                </tfoot>
                                             </table>
+                                        </div>
+
+                                        <div class="alert alert-danger mt-3 mb-0 py-2 px-3 d-none" id="prev_negative_alert" style="border-radius: 8px; font-size: 0.85rem;">
+                                            <i class="fas fa-exclamation-triangle mr-1"></i>
+                                            <span id="prev_negative_msg"></span>
                                         </div>
                                     </div>
 
@@ -272,6 +298,9 @@ $(document).ready(function() {
     let currentFromMeta = null;
     let currentToMeta = null;
 
+    // Ceiling the subheads of this project head share between them.
+    let headAllocation = 0;
+
     function formatNumber(num) {
         return parseFloat(num || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
@@ -305,6 +334,7 @@ $(document).ready(function() {
                 $('#subheadsLoading').addClass('d-none');
                 if (res.success && res.subheads) {
                     subheadsData = res.subheads;
+                    headAllocation = Number(res.head_allocation || 0);
                     populateSubheadDropdowns();
                     $('#subheadsContainer').removeClass('d-none');
                 } else {
@@ -322,9 +352,16 @@ $(document).ready(function() {
         let fromOptions = '<option value="">-- Select Source Subhead --</option>';
         let toOptions = '<option value="">-- Select Destination Subhead --</option>';
 
+        // Both lists show the SAME figure: the money actually free in that subhead
+        // (allocation - expenditure - commitments - in process), not its allocation.
+        // An overspent subhead is shown as the minus it really is instead of a tidy 0,
+        // so it is obvious at a glance why nothing can be taken out of it.
         subheadsData.forEach(function(sh) {
-            fromOptions += `<option value="${sh.sbh_id}" data-name="${sh.name}">${sh.name} (Available: Rs. ${formatNumber(sh.max_shiftable)})</option>`;
-            toOptions += `<option value="${sh.sbh_id}" data-name="${sh.name}">${sh.name} (Current: Rs. ${formatNumber(sh.allocation)})</option>`;
+            const free = Number(sh.can_be_spent ?? 0);
+            const label = `${sh.name} (Available: Rs. ${formatNumber(free)})`;
+            const tone = free < 0 ? ' style="color:#dc2626;"' : '';
+            fromOptions += `<option value="${sh.sbh_id}" data-name="${sh.name}"${tone}>${label}</option>`;
+            toOptions += `<option value="${sh.sbh_id}" data-name="${sh.name}"${tone}>${label}</option>`;
         });
 
         $('#select_from_sbh').html(fromOptions);
@@ -337,9 +374,16 @@ $(document).ready(function() {
         currentFromMeta = subheadsData.find(s => s.sbh_id === sbhId) || null;
 
         if (currentFromMeta) {
+            const freeFrom = Number(currentFromMeta.can_be_spent ?? 0);
             $('#from_alloc_val').text('Rs. ' + formatNumber(currentFromMeta.allocation));
             $('#from_cmt_val').text('Rs. ' + formatNumber(currentFromMeta.commitments + currentFromMeta.in_process));
-            $('#from_avail_val').text('Rs. ' + formatNumber(currentFromMeta.max_shiftable));
+            // Nothing can be taken out of an overspent subhead, so the shiftable figure
+            // stays 0 - but say the real minus out loud instead of hiding it behind that 0.
+            $('#from_avail_val')
+                .text('Rs. ' + formatNumber(freeFrom < 0 ? freeFrom : currentFromMeta.max_shiftable))
+                .toggleClass('text-danger', freeFrom < 0)
+                .toggleClass('text-success', freeFrom >= 0);
+            $('#fromOverspentNote').toggleClass('d-none', freeFrom >= 0);
             $('#fromIndicators').removeClass('d-none');
         } else {
             $('#fromIndicators').addClass('d-none');
@@ -356,7 +400,10 @@ $(document).ready(function() {
         if (currentToMeta) {
             $('#to_alloc_val').text('Rs. ' + formatNumber(currentToMeta.allocation));
             $('#to_cmt_val').text('Rs. ' + formatNumber(currentToMeta.commitments + currentToMeta.in_process));
-            $('#to_rem_val').text('Rs. ' + formatNumber(currentToMeta.remaining));
+            $('#to_rem_val')
+                .text('Rs. ' + formatNumber(currentToMeta.remaining))
+                .toggleClass('text-danger', Number(currentToMeta.remaining) < 0)
+                .toggleClass('text-dark', Number(currentToMeta.remaining) >= 0);
             $('#toIndicators').removeClass('d-none');
         } else {
             $('#toIndicators').addClass('d-none');
@@ -389,9 +436,27 @@ $(document).ready(function() {
             return;
         }
 
+        // A shift only moves money between subheads of the same head, so the subheads
+        // must still add up to no more than the head's own allocation afterwards.
+        const totalAfter = subheadsData.reduce(function (sum, sh) {
+            let alloc = Number(sh.allocation || 0);
+            if (sh.sbh_id === currentFromMeta.sbh_id) alloc -= amount;
+            else if (sh.sbh_id === currentToMeta.sbh_id) alloc += amount;
+            return sum + alloc;
+        }, 0);
+        const overHead = headAllocation > 0 && totalAfter > headAllocation + 1;
+
         const maxAvail = currentFromMeta.max_shiftable || 0;
-        if (amount > maxAvail) {
-            $('#alertMaxSpan').text('Rs. ' + formatNumber(maxAvail));
+        if (amount > maxAvail || overHead || amount > Number(currentFromMeta.allocation || 0)) {
+            if (overHead) {
+                $('#alertMaxSpan').text('Rs. ' + formatNumber(headAllocation)
+                    + ' (project head total) — this shift would take the subheads to Rs. ' + formatNumber(totalAfter));
+            } else if (amount > Number(currentFromMeta.allocation || 0)) {
+                $('#alertMaxSpan').text('Rs. ' + formatNumber(currentFromMeta.allocation)
+                    + ' (whole allocation of ' + currentFromMeta.name + ')');
+            } else {
+                $('#alertMaxSpan').text('Rs. ' + formatNumber(maxAvail));
+            }
             $('#amountAlert').removeClass('d-none');
             $('#btnSubmitForm').prop('disabled', true);
         } else {
@@ -415,6 +480,45 @@ $(document).ready(function() {
         $('#prev_to_before').text('Rs. ' + formatNumber(toBefore));
         $('#prev_to_shift').text('+Rs. ' + formatNumber(amount));
         $('#prev_to_after').text('Rs. ' + formatNumber(toAfter));
+
+        // A subhead cannot end up owing money it was never given.
+        $('#prev_from_after').toggleClass('text-danger', fromAfter < 0).toggleClass('text-dark', fromAfter >= 0);
+        $('#prev_to_after').toggleClass('text-danger', toAfter < 0).toggleClass('text-dark', toAfter >= 0);
+
+        // The project's own bottom line, before and after.
+        const totalBefore = subheadsData.reduce(function (sum, sh) {
+            return sum + Number(sh.allocation || 0);
+        }, 0);
+
+        $('#prev_total_before').text('Rs. ' + formatNumber(totalBefore));
+        $('#prev_total_shift').text('Rs. 0.00 (Balanced)');
+        $('#prev_total_after').text('Rs. ' + formatNumber(totalAfter));
+        $('#prev_total_after')
+            .toggleClass('text-danger', totalAfter < 0 || overHead)
+            .toggleClass('text-dark', !(totalAfter < 0 || overHead));
+        $('#prev_head_alloc').text(headAllocation > 0 ? 'Rs. ' + formatNumber(headAllocation) : 'Not configured');
+        $('#prev_sanctioned_row').toggleClass('d-none', !(headAllocation > 0));
+
+        // Say plainly what is wrong rather than only greying the button out.
+        const problems = [];
+        if (fromAfter < 0) {
+            problems.push(currentFromMeta.name + ' would be left at Rs. ' + formatNumber(fromAfter)
+                + '. A subhead only holds Rs. ' + formatNumber(fromBefore) + ', so it cannot give away Rs. ' + formatNumber(amount) + '.');
+        }
+        if (totalAfter < 0) {
+            problems.push('The project allocation would fall to Rs. ' + formatNumber(totalAfter) + '.');
+        }
+        if (overHead) {
+            problems.push('The subheads would add up to Rs. ' + formatNumber(totalAfter)
+                + ', above this project head\u2019s sanctioned Rs. ' + formatNumber(headAllocation) + '.');
+        }
+
+        $('#prev_negative_alert').toggleClass('d-none', problems.length === 0);
+        $('#prev_negative_msg').text(problems.join(' '));
+        $('#prev_balance_badge')
+            .text(problems.length === 0 ? 'Net Budget Preserved' : 'Budget Breach')
+            .toggleClass('badge-success', problems.length === 0)
+            .toggleClass('badge-danger', problems.length > 0);
 
         $('#livePreviewContainer').removeClass('d-none');
     }

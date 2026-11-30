@@ -68,6 +68,68 @@ class FinancialIntelligenceService
         return $this->effHeadsCache[$empId];
     }
 
+    /**
+     * Resolve the effective salary head for one employee in one month, applying the
+     * same rule the live salary matrix applies: for a project employee, when
+     * salhead_applicable is False the month's own contract plan head wins and the
+     * fin.empeffheads override is NOT consulted. Everyone else takes the override
+     * when it is set.
+     *
+     * Returns ['effhed_id' => int|null, 'sudohed' => string|null, 'head_id' => int|null].
+     * Used by the arrears / terminal-clearance paths so a cleared month is charged to
+     * the head that month was actually budgeted against, instead of one global value.
+     */
+    public function resolveEffectiveHeadForMonth($empId, $salMonth): array
+    {
+        $monthStart = (new \DateTime($salMonth))->format('Y-m-01');
+        $monthEnd   = (new \DateTime($salMonth))->format('Y-m-t');
+
+        // The plan row that covers this month, else the nearest earlier one with a head.
+        $plan = DB::table('hr.contractplans as cpn')
+            ->join('hr.contracts as ctr', 'ctr.ctr_id', '=', 'cpn.cpn_ctr_id')
+            ->where('ctr.ctr_num', $empId)
+            ->whereNotNull('cpn.cpn_hed_id')
+            ->where('cpn.cpn_startdt', '<=', $monthEnd)
+            ->where('cpn.cpn_enddt', '>=', $monthStart)
+            ->orderByDesc('cpn.cpn_enddt')
+            ->select('cpn.cpn_hed_id', 'ctr.ctr_unt_id')
+            ->first();
+
+        if (!$plan) {
+            $plan = DB::table('hr.contractplans as cpn')
+                ->join('hr.contracts as ctr', 'ctr.ctr_id', '=', 'cpn.cpn_ctr_id')
+                ->where('ctr.ctr_num', $empId)
+                ->whereNotNull('cpn.cpn_hed_id')
+                ->where('cpn.cpn_startdt', '<=', $monthEnd)
+                ->orderByDesc('cpn.cpn_enddt')
+                ->select('cpn.cpn_hed_id', 'ctr.ctr_unt_id')
+                ->first();
+        }
+
+        $planHeadId = $plan ? (int) $plan->cpn_hed_id : null;
+        $unitId     = $plan ? (int) $plan->ctr_unt_id : 0;
+
+        $salheadApplicable = $this->getGlobalVar('salhead_applicable') === 'True';
+        $isProject         = ($unitId >= 200000 && $unitId < 800000);
+
+        // Same guard as getSalaryMatrix(): project employee + salhead not applicable
+        // => the plan head is authoritative, the override is ignored.
+        if ($salheadApplicable === false && $isProject && $planHeadId) {
+            return ['effhed_id' => $planHeadId, 'sudohed' => null, 'head_id' => $planHeadId];
+        }
+
+        $effHead = $this->getEmpEffHead($empId);
+        if ($effHead && $effHead->eeh_emphed_id) {
+            return [
+                'effhed_id' => (int) $effHead->eeh_emphed_id,
+                'sudohed'   => !empty($effHead->eeh_sudohed) ? $effHead->eeh_sudohed : null,
+                'head_id'   => $planHeadId ?: (int) $effHead->eeh_emphed_id,
+            ];
+        }
+
+        return ['effhed_id' => $planHeadId, 'sudohed' => null, 'head_id' => $planHeadId];
+    }
+
     private function getEmpLeaves($empId)
     {
         if (!isset($this->leavesCache[$empId])) {
@@ -969,10 +1031,16 @@ class FinancialIntelligenceService
             if ($p['type'] != 0) {
                 $absent = 0;
                 $unpaid = 0;
+                $absorbed = 0;
                 if ($p['type'] != 4) {
                     $attSummary = $this->getEmpAttendanceSummary($empId, $p['start'], $p['end']);
                     $absent = $attSummary['A'];
                     $unpaid = $attSummary['U'] + ($attSummary['N'] ?? 0);
+                    // Weekend / holiday cells that absorption turned into A, U or N and are
+                    // therefore being charged as non-working days.
+                    foreach (['A', 'U', 'N'] as $code) {
+                        $absorbed += (int) ($attSummary['absorbed'][$code] ?? 0);
+                    }
                 }
 
                 $calDays = (int) (new \DateTime($dtTo))->diff(new \DateTime($dtFrom))->days + 1;
@@ -993,6 +1061,7 @@ class FinancialIntelligenceService
                     'salary' => $p['salary'],
                     'absent' => $absent,
                     'unpaid' => $unpaid,
+                    'absorbed' => $absorbed,
                     'prorated_salary' => $proratedSal,
                     'underwork' => $underwork,
                     'head_id' => $p['head_id'],
@@ -1003,11 +1072,38 @@ class FinancialIntelligenceService
             }
         }
 
+        // Days 26..end of the PREVIOUS month (type 1) earn no gross here - they were paid
+        // in that month's own salary - but they sit inside this month's attendance window
+        // (attstart_for_pay), which is also the window the generation gate insists is
+        // complete. Their absences therefore belong in THIS month's underwork. They used to
+        // be dropped from the grouping entirely, so an absence on the 26th..31st was never
+        // deducted in any month at all.
+        //
+        // Guarded by the global var `tail_absence_deduct_from` (a date): only salary months
+        // on/after it pick up the tail deduction. Without the guard, recomputing a settled
+        // past month would make it look over-paid and the system would start clawing money
+        // back from everyone. Leave the var unset to keep the old behaviour everywhere.
+        $tailDeductFrom = $this->getGlobalVar('tail_absence_deduct_from');
+        $deductPrevTail = false;
+        if (!empty($tailDeductFrom)) {
+            try {
+                $deductPrevTail = (new \DateTime($dtTo)) >= (new \DateTime($tailDeductFrom));
+            } catch (\Exception $e) {
+                $deductPrevTail = false;
+            }
+        }
+
         $groups = [];
+        $tailRows = [];
         for ($n = 1; $n < $idx; $n++) {
             $p = $arrSalMat[$n];
-            if ($p['type'] == 1) continue;
-            
+            if ($p['type'] == 1) {
+                if ($deductPrevTail) {
+                    $tailRows[] = $p;
+                }
+                continue;
+            }
+
             $effhed = $p['effhed_id'] ?? 'NULL';
             if (!isset($groups[$effhed])) {
                 $groups[$effhed] = [
@@ -1017,6 +1113,7 @@ class FinancialIntelligenceService
                     'salary' => $p['salary'],
                     'absent' => 0,
                     'unpaid' => 0,
+                    'absorbed' => 0,
                     'prorated_salary' => 0.0,
                     'underwork' => 0.0,
                     'head_id' => $p['head_id'] ?? ($effhed === 'NULL' ? null : $effhed),
@@ -1027,8 +1124,23 @@ class FinancialIntelligenceService
             $groups[$effhed]['end'] = max($groups[$effhed]['end'], $p['end']);
             $groups[$effhed]['absent'] += $p['absent'];
             $groups[$effhed]['unpaid'] += $p['unpaid'];
+            $groups[$effhed]['absorbed'] += ($p['absorbed'] ?? 0);
             $groups[$effhed]['prorated_salary'] += $p['prorated_salary'];
             $groups[$effhed]['underwork'] += $p['underwork'];
+        }
+
+        // Fold the previous month's tail absences into the group that shares its head
+        // (else the first group). Only the absence counters move - never the period,
+        // the salary or the contract ids - so gross stays a pure calendar-month figure.
+        if (!empty($tailRows) && !empty($groups)) {
+            foreach ($tailRows as $p) {
+                $effhed = $p['effhed_id'] ?? 'NULL';
+                $target = isset($groups[$effhed]) ? $effhed : array_key_first($groups);
+                $groups[$target]['absent'] += $p['absent'];
+                $groups[$target]['unpaid'] += $p['unpaid'];
+                $groups[$target]['absorbed'] += ($p['absorbed'] ?? 0);
+                $groups[$target]['underwork'] += $p['underwork'];
+            }
         }
 
         $rowIdx = 8;
@@ -1041,6 +1153,7 @@ class FinancialIntelligenceService
                 'salary' => $g['salary'],
                 'absent' => $g['absent'],
                 'unpaid' => $g['unpaid'],
+                'absorbed' => $g['absorbed'] ?? 0,
                 'prorated_salary' => $g['prorated_salary'],
                 'underwork' => $g['underwork'],
                 'head_id' => $g['head_id'] ?? ($effhed === 'NULL' ? null : $effhed),
@@ -1054,6 +1167,7 @@ class FinancialIntelligenceService
         $totalUnderwork = 0.0;
         $totalAbsent = 0;
         $totalUnpaid = 0;
+        $totalAbsorbed = 0;
         $ctrIds = [];
         $gStart = null;
         $gEnd = null;
@@ -1065,6 +1179,7 @@ class FinancialIntelligenceService
             $totalUnderwork += $g['underwork'];
             $totalAbsent += $g['absent'];
             $totalUnpaid += $g['unpaid'];
+            $totalAbsorbed += ($g['absorbed'] ?? 0);
             $ctrIds[] = $g['ctr_id'];
             $gStart = $gStart ? min($gStart, $g['start']) : $g['start'];
             $gEnd = $gEnd ? max($gEnd, $g['end']) : $g['end'];
@@ -1079,6 +1194,7 @@ class FinancialIntelligenceService
             'salary' => $sal,
             'absent' => $totalAbsent,
             'unpaid' => $totalUnpaid,
+            'absorbed' => $totalAbsorbed,
             'prorated_salary' => $totalProrated,
             'underwork' => $totalUnderwork,
             'head_id' => null,
@@ -1091,9 +1207,35 @@ class FinancialIntelligenceService
 
     public function calculateArrDues($empId, $salMonth)
     {
-        $dues = 0;
+        $total = 0.0;
+        foreach ($this->arrearsByMonth($empId, $salMonth) as $row) {
+            $total += $row['diff'];
+        }
+        return round($total, 2);
+    }
+
+    /**
+     * Same walk-back as calculateArrDues(), but returns the per-month detail instead of
+     * one lump sum: [ 'YYYY-MM-DD' (month end) => ['to_be_paid','paid','diff'] ].
+     *
+     * Needed because arrears and terminal clearance can span several months, and each of
+     * those months may sit on a different contract-plan head. Charging the whole amount to
+     * a single head mis-states which project paid for which month, so the callers group
+     * this breakdown by head.
+     *
+     * The global var `arrears_scan_full` controls how far back the walk goes:
+     *   False / unset (default) - stop at the first fully settled month (legacy behaviour)
+     *   True                    - keep walking so a month that was skipped over and then
+     *                             followed by a paid month is still picked up
+     * Either way the walk stops when the contract no longer covers the month, and at the
+     * 36-month safety limit.
+     */
+    public function arrearsByMonth($empId, $salMonth): array
+    {
+        $breakdown = [];
+        $fullScan = $this->getGlobalVar('arrears_scan_full') === 'True';
         $dtMonth = (new \DateTime($salMonth))->modify('first day of this month')->modify('-1 month')->format('Y-m-t');
-        
+
         $salOrders = $this->getEmpSalOrders($empId);
         $extExpenses = $this->getEmpExtExpenses($empId);
 
@@ -1108,7 +1250,7 @@ class FinancialIntelligenceService
             if (empty($matrix)) {
                 break;
             }
-            
+
             $toBePaid = (float) $matrix[11]['net_toBePaid'];
             $paid = 0.0;
             
@@ -1139,16 +1281,24 @@ class FinancialIntelligenceService
             }
             
             $diff = $toBePaid - $paid;
-            $dues += $diff;
-            
-            if (round($toBePaid, 0) == round($paid, 0)) {
+            $settled = round($toBePaid, 0) == round($paid, 0);
+
+            if (!$settled || !$fullScan) {
+                $breakdown[$dtMonth] = [
+                    'to_be_paid' => round($toBePaid, 2),
+                    'paid'       => round($paid, 2),
+                    'diff'       => round($diff, 2),
+                ];
+            }
+
+            if ($settled && !$fullScan) {
                 break;
             }
-            
+
             $dtMonth = (new \DateTime($dtMonth))->modify('first day of this month')->modify('-1 month')->format('Y-m-t');
         }
 
-        return round($dues, 2);
+        return $breakdown;
     }
 
     public function getPrjSalForecast($headId)

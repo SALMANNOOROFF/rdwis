@@ -123,8 +123,12 @@ class PurchasePricingService
      *  1. an explicit declaration from the form;
      *  2. the rates the case already carries, rescaled to the new base - this is
      *     what keeps a 2019 case at its 17% GST and keeps a hand-typed rate from
-     *     snapping back to 18% when an item is edited;
-     *  3. the legacy default split by item type (SST 13% on services, GST 18%).
+     *     snapping back to 18% when an item is edited. A case that has been priced
+     *     once and carries NO tax counts as a rate too: "tax free" is a decision,
+     *     and re-deriving 18% behind the operator's back is how a case that was
+     *     deliberately left untaxed grew a GST line on the next item edit;
+     *  3. the legacy default split by item type (SST 13% on services, GST 18%) -
+     *     only for a case that has never been priced, i.e. its very first item.
      *
      * @return array{0: float, 1: float}  [sst, gst]
      */
@@ -139,7 +143,7 @@ class PurchasePricingService
         $storedSst  = (float) ($case->pcs_inttax ?? 0);
         $storedGst  = (float) ($case->pcs_midtax ?? 0);
 
-        if ($storedBase > 0 && ($storedSst + $storedGst) > 0) {
+        if ($storedBase > 0) {
             return [
                 round($newBase * $storedSst / $storedBase),
                 round($newBase * $storedGst / $storedBase),
@@ -147,6 +151,35 @@ class PurchasePricingService
         }
 
         $computed = $this->caseTaxes($pcsId);
+
+        return [$computed['sst'], $computed['gst']];
+    }
+
+    /**
+     * Quote-level twin of resolveCaseTaxes(), for the tax-inclusive quotes
+     * (pcs_quotetype = 2) that carry the tax themselves. Same priority order, so a
+     * declared 5% or a deliberate "without tax" survives an edit to a case item
+     * instead of snapping back to the legacy 18%.
+     *
+     * @param  array{sst: float, gst: float}  $computed  quoteTaxes() for this quote
+     * @return array{0: float, 1: float}  [sst, gst]
+     */
+    public function resolveQuoteTaxes($quote, float $newBase, array $computed, ?array $declaredTax = null): array
+    {
+        if ($declaredTax !== null) {
+            return self::splitDeclaredTax($newBase, $declaredTax);
+        }
+
+        $storedBase = (float) ($quote->qte_intprice ?? 0);
+        $storedSst  = (float) ($quote->qte_inttax ?? 0);
+        $storedGst  = (float) ($quote->qte_midtax ?? 0);
+
+        if ($storedBase > 0) {
+            return [
+                round($newBase * $storedSst / $storedBase),
+                round($newBase * $storedGst / $storedBase),
+            ];
+        }
 
         return [$computed['sst'], $computed['gst']];
     }
@@ -239,9 +272,7 @@ class PurchasePricingService
 
         if ((int) $quoteType === 2) {
             // The firm quoted tax-inclusive, so the tax belongs on the quote.
-            [$sst, $gst] = $declaredTax !== null
-                ? self::splitDeclaredTax($base, $declaredTax)
-                : [$taxes['sst'], $taxes['gst']];
+            [$sst, $gst] = $this->resolveQuoteTaxes($quote, $base, $taxes, $declaredTax);
         }
 
         $mid   = round($base + $sst, 2);

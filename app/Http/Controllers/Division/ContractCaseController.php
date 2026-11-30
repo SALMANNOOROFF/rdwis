@@ -429,16 +429,6 @@ class ContractCaseController extends Controller
             return $case;
         });
 
-        // Auto-generate HR Policy forms (after case transaction commits, fail-safe)
-        if (config('.enabled', false)) {
-            try {
-                app(\App\Services\\FormGenerationService::class)->syncForms($case);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning(" generation failed for case CC-{$case->ctc_id}: " . $e->getMessage());
-                session()->flash('warning', 'Contract case saved as draft, but some  could not be auto-generated.');
-            }
-        }
-
         return response()->json([
             'success' => true,
             'message' => 'Contract Case draft created successfully.',
@@ -683,17 +673,6 @@ class ContractCaseController extends Controller
             // Recalculate price
             $this->pricingService->calculatePrice($case);
         });
-
-        // Auto-sync HR Policy forms (after case transaction commits, fail-safe)
-        // Only draft or under-revision cases trigger sync; submitted/approved cases must not be touched
-        if (config('.enabled', false) && in_array($case->ctc_status, ['Draft', 'Under Revision'], true)) {
-            try {
-                app(\App\Services\\FormGenerationService::class)->syncForms($case);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning(" sync failed for case CC-{$case->ctc_id}: " . $e->getMessage());
-                session()->flash('warning', 'Contract case revision saved, but some  could not be updated.');
-            }
-        }
 
         return response()->json([
             'success' => true,

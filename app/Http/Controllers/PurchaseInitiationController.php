@@ -387,11 +387,14 @@ class PurchaseInitiationController extends Controller
     {
         $op = (string) $request->input('op', '');
         $rules = [
-            'op' => 'required|in:save_title,save_remarks,save_metadata,add_files,delete_file,add_item,edit_item,delete_item,add_quote,delete_quote,upload_quote_file,add_noquote,delete_noquote',
+            'op' => 'required|in:save_title,save_remarks,save_metadata,save_tax,add_files,delete_file,add_item,edit_item,delete_item,add_quote,delete_quote,upload_quote_file,add_noquote,delete_noquote',
         ];
 
         if ($op === 'save_title') {
             $rules['pcs_title'] = 'required|string|max:500';
+        } elseif ($op === 'save_tax') {
+            $rules['tax_type'] = 'required|in:GST,SST,gst,sst';
+            $rules['tax_percent'] = 'required|numeric|min:0|max:100';
         } elseif ($op === 'save_remarks') {
             $rules['pcs_remarks'] = 'nullable|string';
         } elseif ($op === 'save_metadata') {
@@ -503,6 +506,29 @@ class PurchaseInitiationController extends Controller
                 $purchase->pcs_remarks = (string) $request->input('pcs_remarks', '');
                 $purchase->save();
                 return ['ok' => true, 'message' => 'Remarks updated.', 'pcsId' => (int) $purchase->pcs_id];
+            }
+
+            if ($op === 'save_tax') {
+                // One explicit declaration for the whole case: which tax and at what
+                // rate. It is stored as an amount (the schema has no rate column), so
+                // resolveCaseTaxes() keeps it by rescaling it to the new base whenever
+                // an item is edited afterwards - including a rate of 0, meaning "no tax".
+                $declaredTax = [
+                    'type'    => strtoupper(trim((string) $request->input('tax_type', 'GST'))),
+                    'percent' => (float) $request->input('tax_percent', 0),
+                ];
+
+                $this->recalcCasePricing($purchase->pcs_id, $declaredTax);
+
+                $case = DB::table('pur.purcases')->where('pcs_id', $purchase->pcs_id)->first();
+                $applied = (float) (($case->pcs_inttax ?? 0) + ($case->pcs_midtax ?? 0));
+
+                $message = $declaredTax['percent'] > 0
+                    ? $declaredTax['type'] . ' set to ' . rtrim(rtrim(number_format($declaredTax['percent'], 2), '0'), '.')
+                        . '% (PKR ' . number_format($applied, 2) . ').'
+                    : 'Tax removed from this case.';
+
+                return ['ok' => true, 'message' => $message, 'pcsId' => (int) $purchase->pcs_id];
             }
 
             if ($op === 'save_metadata') {
@@ -625,12 +651,17 @@ class PurchaseInitiationController extends Controller
                     'pci_subhead' => $itemSubhead,
                 ], 'pci_id');
 
+                // On a Ps case the firms have yet to quote this line, so it starts at 0.
+                // On a single-vendor Pt case the item price IS the vendor's price, and a
+                // 0 here would wipe the new line's value off the case on the next recalc.
+                $newQuoteItemPrice = $purchase->pcs_type === 'Pt' ? $itemPrice : 0;
+
                 $quotes = DB::table('pur.quotes')->where('qte_pcs_id', $purchase->pcs_id)->get(['qte_id', 'qte_num']);
                 foreach ($quotes as $q) {
                     DB::table('pur.quoteitems')->insert([
                         'qti_qte_id' => $q->qte_id,
                         'qti_pci_id' => $pciId,
-                        'qti_price' => 0,
+                        'qti_price' => $newQuoteItemPrice,
                         'qti_qty' => $qty,
                         'qti_serial' => $nextSerial,
                         'qti_desc' => $desc,
@@ -639,6 +670,7 @@ class PurchaseInitiationController extends Controller
                     ]);
                 }
 
+                $this->syncSingleVendorQuoteItems($purchase);
                 $this->recalcCasePricing($purchase->pcs_id);
                 $this->syncCaseSubheads($purchase->pcs_id);
                 return ['ok' => true, 'message' => 'Item added.', 'pcsId' => (int) $purchase->pcs_id];
@@ -713,6 +745,7 @@ class PurchaseInitiationController extends Controller
                         'qti_pcsdesc' => $updateData['pci_desc']
                     ]);
 
+                $this->syncSingleVendorQuoteItems($purchase);
                 $this->recalcCasePricing($purchase->pcs_id);
                 $this->syncCaseSubheads($purchase->pcs_id);
                 return ['ok' => true, 'message' => 'Item updated successfully.', 'pcsId' => (int) $purchase->pcs_id];
@@ -742,6 +775,7 @@ class PurchaseInitiationController extends Controller
                 }
                 DB::table('pur.quoteitems')->where('qti_pci_id', $pciId)->delete();
                 DB::table('pur.purcaseitems')->where('pci_pcs_id', $purchase->pcs_id)->where('pci_id', $pciId)->delete();
+                $this->syncSingleVendorQuoteItems($purchase);
                 $this->recalcCasePricing($purchase->pcs_id);
                 $this->syncCaseSubheads($purchase->pcs_id);
                 return ['ok' => true, 'message' => 'Item deleted.', 'pcsId' => (int) $purchase->pcs_id];
@@ -1063,9 +1097,21 @@ class PurchaseInitiationController extends Controller
             'pat_filename' => basename(str_replace('\\', '/', (string)($a->pat_path ?? ''))),
         ])->values();
 
+        // The rate the case effectively carries, so the tax panel and the quotation
+        // modal reopen on what is stored rather than on a hard-coded 18%.
+        $taxBase = (float) ($purchase->pcs_intprice ?? 0);
+        $taxSst  = (float) ($purchase->pcs_inttax ?? 0);
+        $taxGst  = (float) ($purchase->pcs_midtax ?? 0);
+        $taxType = $taxSst > 0 ? 'SST' : 'GST';
+        $taxPercent = $taxBase > 0
+            ? round(($taxSst + $taxGst) / $taxBase * 100, 2)
+            : 0.0;
+
         return [
             'pcs_id' => (int) $purchase->pcs_id,
             'pcs_title' => (string) $purchase->pcs_title,
+            'tax_type' => $taxType,
+            'tax_percent' => $taxPercent,
             'pcs_type' => (string) ($purchase->pcs_type ?: 'Ps'),
             'pcs_subhead' => (string) ($purchase->subhead_display ?: 'Equipment'),
             'pcs_frm_id' => (int) ($purchase->pcs_frm_id ?? 0),
@@ -1100,10 +1146,24 @@ class PurchaseInitiationController extends Controller
     {
         $pricing = app(\App\Services\PurchasePricingService::class);
 
-        $quoteIds = DB::table('pur.quotes')->where('qte_pcs_id', $pcsId)->pluck('qte_id')->all();
+        // Only a quote that actually carries priced lines can price the case. The Pt
+        // (incidental, single-vendor) flow records the awarded vendor as a bare
+        // pur.quotes row with no pur.quoteitems and zero figures; letting that row
+        // drive the cascade zeroed the case's tax on every later item edit, because
+        // applyRecommendedQuote() lifts qte_inttax / qte_midtax verbatim on
+        // pcs_quotetype = 2. Such a row stays as the vendor record only.
+        $quoteIds = DB::table('pur.quotes')
+            ->where('qte_pcs_id', $pcsId)
+            ->whereExists(function ($q) {
+                $q->selectRaw('1')
+                  ->from('pur.quoteitems')
+                  ->whereColumn('pur.quoteitems.qti_qte_id', 'pur.quotes.qte_id');
+            })
+            ->pluck('qte_id')
+            ->all();
 
         if (count($quoteIds) === 0) {
-            // No quotes yet: the case is still an estimate off its own item lines.
+            // No priced quote yet: the case is still an estimate off its own item lines.
             $pricing->recalcCaseFromItems($pcsId, $declaredTax);
             $pricing->updateFirmAndRecomm($pcsId);
             return;
@@ -1116,14 +1176,85 @@ class PurchaseInitiationController extends Controller
         }
 
         // Keep a selection the user already made; otherwise pick the cheapest
-        // technically acceptable offer, as CompareQuotesAndMarkLowest() did.
+        // technically acceptable offer, as CompareQuotesAndMarkLowest() did. The
+        // choice is confined to the priced quotes, so an unpriced vendor row can
+        // never win on its zero.
         $current = DB::table('pur.quotes')
             ->where('qte_pcs_id', $pcsId)
             ->where('qte_recomm', true)
+            ->whereIn('qte_id', $quoteIds)
             ->value('qte_id');
+
+        if (!$current) {
+            $current = DB::table('pur.quotes')
+                ->whereIn('qte_id', $quoteIds)
+                ->where('qte_techaccept', true)
+                ->orderBy('qte_price')
+                ->orderBy('qte_id')
+                ->value('qte_id');
+        }
 
         $pricing->markRecommended($pcsId, $current ? (int) $current : null);
         $pricing->applyRecommendedQuote($pcsId, $declaredTax);
+    }
+
+    /**
+     * Keep a single-vendor (Pt / Incidental Expenditure) case and its one vendor
+     * quotation in step, in both directions.
+     *
+     * Such a case has nothing to compare: the item price IS the vendor's price. But
+     * the pricing cascade reads the quote, not the items — applyRecommendedQuote()
+     * copies qti_price onto pci_price and takes the case base from qte_intprice. So a
+     * quote that is missing a line for an item silently drops that item's value from
+     * the case, and a stale line hands back the old price the moment an item is edited.
+     *
+     * This mirrors every case item onto the vendor's quotation at the item's own price,
+     * and drops lines whose item is gone. Multi-vendor (Ps) cases are untouched: there
+     * the firms' prices are their own and must never be overwritten by the case.
+     */
+    protected function syncSingleVendorQuoteItems($purchase): void
+    {
+        if (($purchase->pcs_type ?? '') !== 'Pt') {
+            return;
+        }
+
+        $quotes = DB::table('pur.quotes')->where('qte_pcs_id', $purchase->pcs_id)->pluck('qte_id')->all();
+        if (count($quotes) !== 1) {
+            return;
+        }
+
+        $qteId = (int) $quotes[0];
+        $items = DB::table('pur.purcaseitems')->where('pci_pcs_id', $purchase->pcs_id)->get();
+        $existing = DB::table('pur.quoteitems')
+            ->where('qti_qte_id', $qteId)
+            ->pluck('qti_id', 'qti_pci_id');
+
+        foreach ($items as $item) {
+            $row = [
+                'qti_price'   => (float) ($item->pci_price ?? 0),
+                'qti_qty'     => (float) ($item->pci_qty ?: 1),
+                'qti_serial'  => (int) $item->pci_serial,
+                'qti_desc'    => (string) $item->pci_desc,
+                'qti_qtyunit' => (string) ($item->pci_qtyunit ?: 'num'),
+                'qti_pcsdesc' => (string) $item->pci_desc,
+            ];
+
+            if (isset($existing[$item->pci_id])) {
+                DB::table('pur.quoteitems')->where('qti_id', $existing[$item->pci_id])->update($row);
+            } else {
+                DB::table('pur.quoteitems')->insert($row + [
+                    'qti_qte_id' => $qteId,
+                    'qti_pci_id' => (int) $item->pci_id,
+                ]);
+            }
+        }
+
+        $liveIds = $items->pluck('pci_id')->all();
+        $orphans = DB::table('pur.quoteitems')->where('qti_qte_id', $qteId);
+        if (count($liveIds) > 0) {
+            $orphans->whereNotIn('qti_pci_id', $liveIds);
+        }
+        $orphans->delete();
     }
 
     /**

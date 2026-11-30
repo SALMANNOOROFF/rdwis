@@ -82,6 +82,56 @@ class FundShiftingService
     }
 
     /**
+     * The project head's own allocated share (fin.sharesalloc.sha_prj), which is the
+     * ceiling every subhead of that head shares between them.
+     */
+    public function getHeadAllocation(int $headId): float
+    {
+        $share = DB::table('fin.sharesalloc')->where('sha_hed_id', $headId)->value('sha_prj');
+
+        if ($share === null) {
+            // No share row: fall back to what the subheads already add up to, so an
+            // unconfigured head neither blocks a balanced shift nor invents headroom.
+            return round((float) FinSubhead::where('sbh_hed_id', $headId)->sum('sbh_alloc'), 2);
+        }
+
+        return round((float) $share, 2);
+    }
+
+    /**
+     * Refuse any shift that would leave the head's subheads adding up to more than the
+     * head's own allocation. A balanced move passes untouched; this catches the case
+     * where the subhead rows have already drifted above the sanctioned share.
+     */
+    protected function assertWithinHeadAllocation(int $headId, int $fromSbhId, int $toSbhId, float $amount): void
+    {
+        $headAllocation = $this->getHeadAllocation($headId);
+        if ($headAllocation <= 0) {
+            return;
+        }
+
+        $totalAfter = 0.0;
+        foreach (FinSubhead::where('sbh_hed_id', $headId)->get() as $sbh) {
+            $alloc = (float) $sbh->sbh_alloc;
+            if ((int) $sbh->sbh_id === $fromSbhId) {
+                $alloc -= $amount;
+            } elseif ((int) $sbh->sbh_id === $toSbhId) {
+                $alloc += $amount;
+            }
+            $totalAfter += $alloc;
+        }
+
+        // A rupee of rounding slack, the same tolerance the price audits use.
+        if (round($totalAfter, 2) > $headAllocation + 1.0) {
+            throw new InvalidArgumentException(
+                'This shift would take the subheads to Rs. ' . number_format($totalAfter, 2)
+                . ', above the total allocation of this project head (Rs. ' . number_format($headAllocation, 2)
+                . '). Fund shifting can only move money between subheads, never add to the project.'
+            );
+        }
+    }
+
+    /**
      * Create a new draft fund shifting case.
      */
     public function createDraft(CenAccount|User $user, array $data): FundShift
@@ -112,6 +162,17 @@ class FundShiftingService
         if ($amount > $maxAvailable) {
             throw new InvalidArgumentException("Proposed amount (Rs. " . number_format($amount, 2) . ") exceeds maximum shiftable balance (Rs. " . number_format($maxAvailable, 2) . ") of {$fromSbh->sbh_name}.");
         }
+
+        // A subhead cannot be left owing money it was never given.
+        if (round((float) $fromSbh->sbh_alloc - $amount, 2) < 0) {
+            throw new InvalidArgumentException("Proposed amount (Rs. " . number_format($amount, 2)
+                . ") is more than the whole allocation of {$fromSbh->sbh_name} (Rs. " . number_format((float) $fromSbh->sbh_alloc, 2) . ").");
+        }
+
+        // Shifting moves money between subheads of one head; it never creates any. The
+        // subheads together must still add up to no more than the project head's own
+        // allocated share, so a shift can never inflate the project's budget.
+        $this->assertWithinHeadAllocation($headId, $fromSbhId, $toSbhId, $amount);
 
         return DB::transaction(function () use ($user, $prjId, $headId, $fromSbh, $toSbh, $amount, $purpose) {
             $unitId = (int) ($user->acc_unt_id ?? 100000);

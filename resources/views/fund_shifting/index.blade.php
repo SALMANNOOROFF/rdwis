@@ -378,7 +378,7 @@
                             <tr>
                                 <th style="width: 75px; text-align: center;"><i class="fas fa-eye mr-1"></i> View</th>
                                 <th>Case / Project & Subhead Reappropriation</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When this case reached you">Received</th>
                                 <th style="width: 140px; text-align: right;">Amount</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -432,8 +432,17 @@
                                         <span>&bull; By: {{ $c->fsh_created_name ?: ($c->creator?->acc_name ?? 'Division') }}</span>
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ $c->created_at ? $c->created_at->format('d M, Y') : ($c->fsh_date ?? '-') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Received by you --}}
+                                    @php $stageAt = $stageDates->received($c->fsh_id, $c->created_at); @endphp
+                                    <div class="text-dark font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Received by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-inbox mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->fsh_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ $c->created_at ? $c->created_at->format('d M, Y') : '—' }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($c->fsh_approved_amount ?: $c->fsh_proposed_amount) }}</div>
@@ -501,7 +510,7 @@
                             <tr>
                                 <th style="width: 75px; text-align: center;"><i class="fas fa-eye mr-1"></i> View</th>
                                 <th>Case / Project & Subhead Reappropriation</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When you sent this case on">Sent On</th>
                                 <th style="width: 140px; text-align: right;">Amount</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -548,8 +557,17 @@
                                         <span>&bull; By: {{ $c->fsh_created_name ?: ($c->creator?->acc_name ?? 'Division') }}</span>
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ $c->created_at ? $c->created_at->format('d M, Y') : ($c->fsh_date ?? '-') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Forwarded by you --}}
+                                    @php $stageAt = $stageDates->sent($c->fsh_id, $c->created_at); @endphp
+                                    <div class="text-primary font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Forwarded by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-paper-plane mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->fsh_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ $c->created_at ? $c->created_at->format('d M, Y') : '—' }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($c->fsh_approved_amount ?: $c->fsh_proposed_amount) }}</div>
@@ -617,7 +635,7 @@
                             <tr>
                                 <th style="width: 75px; text-align: center;"><i class="fas fa-eye mr-1"></i> View</th>
                                 <th>Case / Project & Subhead Reappropriation</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When the last action was taken">Closed On</th>
                                 <th style="width: 140px; text-align: right;">Amount</th>
                                 <th style="width: 170px; text-align: center;">Status</th>
                             </tr>
@@ -667,8 +685,17 @@
                                         @endif
                                     </div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ $c->created_at ? $c->created_at->format('d M, Y') : ($c->fsh_date ?? '-') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Final action --}}
+                                    @php $stageAt = $stageDates->closed($c->fsh_id, $c->created_at); @endphp
+                                    <div class="text-success font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Final action{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-check-circle mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->fsh_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ $c->created_at ? $c->created_at->format('d M, Y') : '—' }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($c->fsh_approved_amount ?: $c->fsh_proposed_amount) }}</div>

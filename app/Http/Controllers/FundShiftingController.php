@@ -146,7 +146,17 @@ class FundShiftingController extends Controller
 
         $projects = $this->shiftingService->getAvailableProjects($user);
 
+        // Per-tab dates: when the case reached me (Pending), when I sent it on
+        // (Open) and when it was finally acted on (Close).
+        $stageDates = app(\App\Services\CaseStageDateService::class)->for(
+            'fund_shift',
+            collect($pending)->pluck('fsh_id')
+                ->merge(collect($open)->pluck('fsh_id'))
+                ->merge(collect($closed)->pluck('fsh_id'))
+        );
+
         return view('fund_shifting.index', compact(
+            'stageDates',
             'pending',
             'open',
             'closed',
@@ -189,6 +199,9 @@ class FundShiftingController extends Controller
             return response()->json([
                 'success' => true,
                 'subheads' => $subheads,
+                // The ceiling the subheads share between them, so the form can warn
+                // before a shift is submitted rather than only on the way back.
+                'head_allocation' => $this->shiftingService->getHeadAllocation($headId),
             ]);
         } catch (Throwable $e) {
             return response()->json([
@@ -260,6 +273,41 @@ class FundShiftingController extends Controller
             'destinations',
             'attachments'
         ));
+    }
+
+    /**
+     * Edit the Purpose / Justification while the case is still a draft in the
+     * initiator's own hands. Once it has been forwarded the text is part of the
+     * record every later seat read, so it is frozen.
+     */
+    public function updatePurpose(Request $request, int $id): RedirectResponse
+    {
+        $shift = FundShift::findOrFail($id);
+        $user = auth()->user();
+
+        if (strtolower(trim((string) $shift->fsh_status)) !== 'draft') {
+            return back()->with('error', 'The justification can only be edited while the case is still a draft.');
+        }
+
+        $isOwner = (int) $shift->fsh_created_by === (int) ($user->acc_id ?? 0)
+            || ($user->isDivision() && (int) $shift->fsh_unt_id === (int) ($user->acc_unt_id ?? 0));
+
+        if (! $isOwner) {
+            return back()->with('error', 'Only the initiating officer can edit the justification of this draft.');
+        }
+
+        $request->validate([
+            'purpose' => 'required|string|max:2000',
+        ], [
+            'purpose.required' => 'Please enter the purpose / justification for this fund shifting.',
+        ], [
+            'purpose' => 'purpose / justification',
+        ]);
+
+        $shift->fsh_purpose = trim((string) $request->input('purpose'));
+        $shift->save();
+
+        return back()->with('success', 'Purpose / Justification updated.');
     }
 
     /**

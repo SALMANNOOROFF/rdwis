@@ -57,20 +57,13 @@
 
     // Calculate the next numbering for the list (Pure sequential continuous numbering 1, 2, 3...):
     $liCount = 0;
-    foreach($purchase->decisions->where('pdec_action', '!=', 'save_draft')->sortBy('created_at') as $dec) {
-        $rawRemarks = $dec->pdec_remarks ?? '';
-        if (strpos($rawRemarks, '<li') !== false) {
-            $liCount += max(1, substr_count($rawRemarks, '<li'));
-        } elseif (!empty(trim(strip_tags($rawRemarks)))) {
-            $lines = explode("\n", trim(strip_tags($rawRemarks)));
-            $c = 0;
-            foreach ($lines as $l) { if (!empty(trim($l))) $c++; }
-            $liCount += max(1, $c);
-        } else {
-            $liCount += 1;
-        }
-    }
-    $nextRemarkNumber = $liCount + 1;
+    // Sub-points (a, b, c) belong to the paragraph above them and never take a number
+    // of their own, so the next officer writes para 4 after 1, 2, 3 - not para 6.
+    $nextRemarkNumber = \App\Support\MinuteParagraphs::nextNumber(
+        $purchase->decisions->where('pdec_action', '!=', 'save_draft')->sortBy('created_at'),
+        fn($dec) => $dec->pdec_remarks ?? ''
+    );
+    $liCount = $nextRemarkNumber - 1;
 @endphp
 
 @if($isCaseWithMe)

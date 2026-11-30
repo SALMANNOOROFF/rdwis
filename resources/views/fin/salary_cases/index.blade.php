@@ -101,6 +101,11 @@
                             <th class="text-center" style="width: 130px;">Employees (Paid/Due)</th>
                             <th class="text-right" style="width: 140px;">Payments</th>
                             <th class="text-right" style="width: 160px;">Total Amount (PKR)</th>
+                            @php
+                                $dateHead = $tab === 'open' ? 'Sent On' : ($tab === 'closed' ? 'Closed On' : 'Received');
+                                $dateTip  = $tab === 'open' ? 'When you sent this case on' : ($tab === 'closed' ? 'When the last action was taken' : 'When this case reached you');
+                            @endphp
+                            <th style="width: 120px;" title="{{ $dateTip }}">{{ $dateHead }}</th>
                             <th>Current Stage / Holder</th>
                             <th class="text-center" style="width: 140px;">Status</th>
                             <th class="text-center" style="width: 180px;">Actions</th>
@@ -154,6 +159,24 @@
                                 <td class="text-right font-weight-bold text-success" style="font-size: 14px; font-family: 'Courier New', monospace;">
                                     Rs. {{ number_format($c->soc_total_amount) }}
                                 </td>
+                                <td style="white-space: nowrap;">
+                                    @php
+                                        $stageAt = $tab === 'open'
+                                            ? $stageDates->sent($c->soc_id, $c->created_at)
+                                            : ($tab === 'closed'
+                                                ? $stageDates->closed($c->soc_id, $c->created_at)
+                                                : $stageDates->received($c->soc_id, $c->created_at));
+                                        $stageIcon = $tab === 'open' ? 'fa-paper-plane text-primary' : ($tab === 'closed' ? 'fa-check-circle text-success' : 'fa-inbox text-warning');
+                                    @endphp
+                                    <div class="font-weight-bold text-dark" style="font-size: 12px;" title="{{ $dateTip }}{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas {{ $stageIcon }} mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($c->soc_id) && $c->created_at)
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($c->created_at)->format('d M, Y') }}
+                                        </div>
+                                    @endif
+                                </td>
                                 <td>
                                     <div class="font-weight-bold text-dark" style="font-size: 12.5px;">
                                         <i class="fas fa-user-circle text-primary mr-1"></i> {{ $displayHolder }}
@@ -190,7 +213,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="9" class="text-center py-5 text-muted">
+                                <td colspan="10" class="text-center py-5 text-muted">
                                     <i class="fas fa-inbox fa-3x mb-3 text-secondary" style="opacity: 0.3;"></i>
                                     <h5 class="font-weight-bold text-dark">No cases found in this tab.</h5>
                                     <p class="small mb-0">Select another tab or initiate a new Salary Verification Case above.</p>

@@ -130,22 +130,6 @@ Route::middleware('auth')->group(function () {
         Route::get('/contract-cases/{id}/projects/{headId}/panel', [\App\Http\Controllers\ContractCaseController::class, 'projectPanel'])
             ->whereNumber(['id', 'headId'])->name('contract-cases.project-panel');
 
-        //  Module Routes (Step 3: Case File UI & Progress Tracker)
-        Route::prefix('')->name('.')->group(function () {
-            Route::get('/cases/{caseId}/tab', [\App\Http\Controllers\\CaseFileController::class, 'index'])->name('case-file.index');
-            Route::get('/forms/{formId}', [\App\Http\Controllers\\CaseFileController::class, 'showForm'])->name('forms.show');
-            Route::put('/forms/{formId}', [\App\Http\Controllers\\CaseFileController::class, 'updateForm'])->name('forms.update');
-            Route::post('/forms/{formId}/refresh', [\App\Http\Controllers\\CaseFileController::class, 'refreshLive'])->name('forms.refresh');
-            Route::post('/forms/{formId}/submit', [\App\Http\Controllers\\CaseFileController::class, 'submitForm'])->name('forms.submit');
-            Route::post('/forms/{formId}/pending-action', [\App\Http\Controllers\\CaseFileController::class, 'pendingAction'])->name('forms.pending-action');
-            Route::post('/cases/{caseId}/milestones', [\App\Http\Controllers\\CaseFileController::class, 'updateMilestone'])->name('milestones.update');
-            Route::put('/cases/{caseId}/project-extras', [\App\Http\Controllers\\CaseFileController::class, 'updateProjectExtras'])->name('project-extras.update');
-            Route::get('/forms/{formId}/pdf', [\App\Http\Controllers\\CaseFileController::class, 'downloadFormPdf'])->name('forms.pdf');
-            Route::get('/cases/{caseId}/pdf-dossier', [\App\Http\Controllers\\CaseFileController::class, 'downloadCaseDossier'])->name('cases.pdf-dossier');
-            Route::get('/settings', [\App\Http\Controllers\\SettingsController::class, 'index'])->name('settings')->middleware('area:hr,nrdi,rdw');
-            Route::post('/settings', [\App\Http\Controllers\\SettingsController::class, 'update'])->name('settings.update')->middleware('area:hr,nrdi,rdw');
-        });
-
         Route::get('/', function () {
             $u = Auth::user();
             if (method_exists($u, 'isSORD') && $u->isSORD()) {
@@ -1126,6 +1110,7 @@ Route::middleware('auth')->group(function () {
             Route::get('/history/{projectId}', [\App\Http\Controllers\FundShiftingController::class, 'history'])->name('history');
             Route::get('/{id}/print', [\App\Http\Controllers\FundShiftingController::class, 'printCase'])->name('print');
             Route::get('/{id}', [\App\Http\Controllers\FundShiftingController::class, 'show'])->name('show');
+            Route::post('/{id}/purpose', [\App\Http\Controllers\FundShiftingController::class, 'updatePurpose'])->name('purpose');
             Route::post('/{id}/forward', [\App\Http\Controllers\FundShiftingController::class, 'forward'])->name('forward');
             Route::post('/{id}/approve', [\App\Http\Controllers\FundShiftingController::class, 'approve'])->name('approve');
             Route::post('/{id}/return', [\App\Http\Controllers\FundShiftingController::class, 'return'])->name('return');

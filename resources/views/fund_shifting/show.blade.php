@@ -356,6 +356,68 @@
                         </div>
                     </div>
 
+                    {{-- 2b. Purpose / Justification --}}
+                    @php
+                        $purposeText = trim((string) ($shift->fsh_purpose ?? ''));
+                        $pUser = Auth::user();
+                        // Editable only while the case is an untouched draft in the hands of
+                        // the officer who raised it; after that it is part of the record.
+                        $canEditPurpose = strtolower(trim((string) $shift->fsh_status)) === 'draft'
+                            && $pUser
+                            && ((int) $shift->fsh_created_by === (int) ($pUser->acc_id ?? 0)
+                                || ($pUser->isDivision() && (int) $shift->fsh_unt_id === (int) ($pUser->acc_unt_id ?? 0)));
+                    @endphp
+                    <div class="px-3 pb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-2" style="gap: 8px;">
+                            <span class="font-weight-bold text-dark rajdhani" style="font-size: 13.5px;">
+                                <i class="fas fa-file-signature mr-1.5 text-primary"></i> Purpose / Justification for Fund Shifting
+                            </span>
+                            @if($canEditPurpose)
+                                <button type="button" class="btn btn-sm btn-outline-primary font-weight-bold px-3" id="fsPurposeEditBtn"
+                                        style="font-size: 11px; border-radius: 6px;">
+                                    <i class="fas fa-pen mr-1"></i> EDIT
+                                </button>
+                            @endif
+                        </div>
+
+                        {{-- Plain text in a bordered box, same frame as the Case Notes field, so it
+                             is obvious where the justification starts and ends. pre-line sits on this
+                             element alone and the text is written with no surrounding newlines,
+                             otherwise the template's own indentation renders as a blank first line. --}}
+                        @php
+                            $purposeBox = 'background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px;'
+                                . ' padding: 10px 12px; min-height: 48px; font-size: 13px; line-height: 1.7;';
+                        @endphp
+                        @if($purposeText !== '')
+                            <div id="fsPurposeView" style="{{ $purposeBox }} color: #1e293b; white-space: pre-line;">{{ $purposeText }}</div>
+                        @else
+                            <div id="fsPurposeView" class="text-muted font-italic" style="{{ $purposeBox }}">No purpose or justification was recorded for this case.</div>
+                        @endif
+
+                        @if($canEditPurpose)
+                            <form method="POST" action="{{ route('fund_shifting.purpose', $shift->fsh_id) }}" id="fsPurposeForm" style="display: none;">
+                                @csrf
+                                <textarea name="purpose" id="fsPurposeInput" class="form-control" rows="4" required
+                                          placeholder="Provide justification for shifting funds between subheads..."
+                                          style="border-radius: 8px; font-size: 13px; line-height: 1.7;">{{ $purposeText }}</textarea>
+                                @if(isset($errors) && $errors->has('purpose'))
+                                    <div class="text-danger small mt-1">{{ $errors->first('purpose') }}</div>
+                                @endif
+                                <div class="d-flex justify-content-end mt-2" style="gap: 8px;">
+                                    <button type="button" class="btn btn-sm btn-light border font-weight-bold px-3" id="fsPurposeCancelBtn" style="border-radius: 6px; font-size: 11.5px;">
+                                        CANCEL
+                                    </button>
+                                    <button type="submit" class="btn btn-sm btn-primary font-weight-bold px-3" style="border-radius: 6px; font-size: 11.5px;">
+                                        <i class="fas fa-save mr-1"></i> SAVE JUSTIFICATION
+                                    </button>
+                                </div>
+                            </form>
+                            <div class="small text-muted mt-1" style="font-size: 10.5px;">
+                                <i class="fas fa-info-circle mr-1"></i> You can edit this while the case is still a draft with you. Once forwarded it is locked.
+                            </div>
+                        @endif
+                    </div>
+
                     {{-- 3. Complete Project Subheads Breakdown Table --}}
                     <div class="p-3">
                         <div class="d-flex justify-content-between align-items-center mb-2">
@@ -1529,5 +1591,39 @@ window.rdwisDropdownDelete = window.rdwisDropdownDelete || function(module, id, 
         </div>
     </div>
 </div>
+
+<script>
+// Purpose / Justification: swap the read-only text for the editor and back.
+(function () {
+    const editBtn   = document.getElementById('fsPurposeEditBtn');
+    const cancelBtn = document.getElementById('fsPurposeCancelBtn');
+    const view      = document.getElementById('fsPurposeView');
+    const form      = document.getElementById('fsPurposeForm');
+    const input     = document.getElementById('fsPurposeInput');
+
+    if (!editBtn || !view || !form) return;
+
+    const original = input ? input.value : '';
+
+    function setEditing(on) {
+        view.style.display = on ? 'none' : 'block';
+        form.style.display = on ? 'block' : 'none';
+        editBtn.style.display = on ? 'none' : 'inline-block';
+        if (on && input) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        }
+    }
+
+    editBtn.addEventListener('click', () => setEditing(true));
+    cancelBtn?.addEventListener('click', () => {
+        if (input) input.value = original;
+        setEditing(false);
+    });
+
+    // A failed save returns with the validation message, so stay in the editor.
+    if (form.querySelector('.text-danger')) setEditing(true);
+})();
+</script>
 
 @endsection

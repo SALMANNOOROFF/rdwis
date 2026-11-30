@@ -300,13 +300,28 @@ class AttendanceService
             $remArrears = $arrears;
             $ctrSal = (float)($r->srq_ctrsalary ?: $remArrears);
 
+            // What each earlier month was actually owed, so the arrears are consumed at the
+            // real per-month figure instead of one flat contract salary. Slicing by a flat
+            // figure mis-counted how many months a payment covered whenever the rate changed
+            // across them (probation ending, an increment, a part month), which could mark a
+            // month settled that was never paid - and that month then never regenerates.
+            $owedByMonth = [];
+            foreach (app(\App\Services\FinancialIntelligenceService::class)
+                        ->arrearsByMonth($empId, $r->srq_month) as $m => $detail) {
+                $owedByMonth[Carbon::parse($m)->format('Y-m')] = (float) $detail['to_be_paid'];
+            }
+
             while ($remArrears > 0) {
                 if ($joinDate && $cur->lt($joinDate)) {
                     break;
                 }
                 $mStr = $cur->format('Y-m');
                 if (!isset($paidMonths[$mStr])) {
-                    $slice = min($remArrears, $ctrSal > 0 ? $ctrSal : $remArrears);
+                    $owed = $owedByMonth[$mStr] ?? ($ctrSal > 0 ? $ctrSal : $remArrears);
+                    if ($owed <= 0) {
+                        $owed = $ctrSal > 0 ? $ctrSal : $remArrears;
+                    }
+                    $slice = min($remArrears, $owed);
                     $paidMonths[$mStr] = [
                         'type'    => 'arrears',
                         'amount'  => $slice,
@@ -1555,7 +1570,20 @@ class AttendanceService
 
         // Slice back target window
         $prefixCount = count($prefixArr);
+        $preAbsorption = $arr;
         $arr = array_slice($superArr, $prefixCount, count($arr));
+
+        // How many weekend / holiday cells absorption turned into an active code, and into
+        // which code. Nobody could previously explain why two absent days cost four, so the
+        // figure is carried out of here and shown on the requisition remarks.
+        $absorbed = ['total' => 0];
+        foreach ($arr as $k => $item) {
+            $before = $preAbsorption[$k]['char'] ?? null;
+            if ($before === 'Z' && $item['char'] !== 'Z') {
+                $absorbed['total']++;
+                $absorbed[$item['char']] = ($absorbed[$item['char']] ?? 0) + 1;
+            }
+        }
 
         // Compile counts
         $counts = [
@@ -1580,6 +1608,7 @@ class AttendanceService
 
         $counts['total_days'] = count($arr);
         $counts['working_days'] = $counts['total_days'] - $counts['Z'] - $counts['X'] - ($counts['N'] ?? 0);
+        $counts['absorbed'] = $absorbed;
 
         return $counts;
     }

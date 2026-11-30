@@ -1190,11 +1190,24 @@ class DivHrController extends Controller
             $updatedCount++;
         }
 
-        // Sync active month's head to contract and employee if set
+        // Sync active month's head to contract and employee if set.
+        // An employee whose contract has already ended has no plan covering today, yet
+        // their salary head still has to be settable because arrears / terminal
+        // clearance for the months they are owed are paid against it. So when no plan
+        // covers today, fall back to the most recent plan row that carries a head.
         $currentPlan = DB::table('hr.contractplans')
             ->where('cpn_ctr_id', $contract->ctr_id)
             ->whereRaw('? between cpn_startdt and cpn_enddt', [$todayStr])
             ->first();
+
+        if (!$currentPlan || !$currentPlan->cpn_hed_id) {
+            $currentPlan = DB::table('hr.contractplans')
+                ->where('cpn_ctr_id', $contract->ctr_id)
+                ->whereNotNull('cpn_hed_id')
+                ->orderByDesc('cpn_enddt')
+                ->orderByDesc('cpn_id')
+                ->first();
+        }
 
         if ($currentPlan && $currentPlan->cpn_hed_id) {
             DB::table('hr.contracts')

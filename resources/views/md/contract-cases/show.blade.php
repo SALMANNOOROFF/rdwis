@@ -1485,9 +1485,6 @@ textarea::-webkit-scrollbar-thumb:hover {
                                             @endif
                                         </div>
 
-                                        {{-- HR Policy Forms Section (Policy 2026) inside Dropdown --}}
-                                        @include('.attachments-forms-section', ['caseId' => $case->ctc_id])
-
                                         {{-- Dropdown Footer: Quick Action to Attach Document --}}
                                         <div class="p-2 border-top bg-light text-center" style="border-color: #e2e8f0 !important;">
                                             <button type="button" class="btn btn-xs btn-outline-success font-weight-bold w-100 py-1 d-flex align-items-center justify-content-center" data-toggle="modal" data-target="#modalAddContractCaseAttachment" style="font-size: 11px; border-radius: 4px; gap: 5px;">
@@ -1506,19 +1503,14 @@ textarea::-webkit-scrollbar-thumb:hover {
                                 $destinations = $approvalService->getAvailableDestinations($role);
                                 $u = Auth::user();
 
-                                // Calculate sequential numbering for next remark
-                                $prevRemarkCount = 0;
-                                foreach($case->remarksHistory->sortBy('crr_dtg') as $rem) {
-                                    $raw = $rem->crr_remarks ?? '';
-                                    if (strpos($raw, '<li') !== false) {
-                                        $prevRemarkCount += max(1, substr_count($raw, '<li'));
-                                    } elseif (!empty(trim(strip_tags($raw)))) {
-                                        $lines = explode("\n", trim(strip_tags($raw)));
-                                        $c = 0;
-                                        foreach ($lines as $l) { if (!empty(trim($l))) $c++; }
-                                        $prevRemarkCount += max(1, $c);
-                                    }
-                                }
+                                // Sub-points (a, b, c) belong to the paragraph above them and
+                                // never take a number of their own, so the next officer writes
+                                // para 4 after 1, 2, 3 - not para 6.
+                                $nextRemarkNumber = \App\Support\MinuteParagraphs::nextNumber(
+                                    $case->remarksHistory->sortBy('crr_dtg'),
+                                    fn($rem) => $rem->crr_remarks ?? ''
+                                );
+                                $prevRemarkCount = $nextRemarkNumber - 1;
                                 $nextRemarkNumber = $prevRemarkCount + 1;
                                 $isDivisionInitiation = ($role === 'Division' && ($case->ctc_status === 'Draft' || $currentStage === 'Division'));
                             @endphp

@@ -300,7 +300,7 @@
                                 <th style="width: 140px; text-align: center;"><i class="fas fa-cogs mr-1"></i> Actions</th>
                                 <th>Title / Description</th>
                                 <th style="width: 130px;">Project</th>
-                                <th style="width: 120px;">Date</th>
+                                <th style="width: 120px;" title="When this case reached you">Received</th>
                                 <th style="width: 140px; text-align: right;">Est. Amount</th>
                                 <th style="width: 160px; text-align: center;">Status</th>
                             </tr>
@@ -356,8 +356,17 @@
                                         <span class="text-muted">&mdash;</span>
                                     @endif
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Pending Action: the moment this case landed in my tray --}}
+                                    @php $recvAt = $stageDates->received($p->pcs_id, $p->pcs_date); @endphp
+                                    <div class="text-dark font-weight-bold rajdhani" style="font-size: 11.5px;" title="Received by you{{ $recvAt ? ' on ' . $recvAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-inbox mr-1 text-warning"></i> {{ $recvAt ? $recvAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($p->pcs_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($p->display_price) }}</div>
@@ -421,7 +430,7 @@
                                 <th style="width: 140px; text-align: center;"><i class="fas fa-cogs mr-1"></i> Actions</th>
                                 <th>Title / Description</th>
                                 <th style="width: 130px;">Project</th>
-                                <th style="width: 130px;">Date</th>
+                                <th style="width: 130px;" title="When you sent this case on">Sent On</th>
                                 <th style="width: 135px; text-align: right;">Amount</th>
                                 <th style="width: 155px; text-align: center;">Status</th>
                                 @if($isFinance || $isDivision)
@@ -473,16 +482,18 @@
                                     @endif
                                 </td>
                                 <td style="white-space: nowrap;">
-                                    @if($isApproved)
-                                        <div class="text-success font-weight-bold rajdhani" style="font-size: 12.5px; color: #16a34a !important; line-height: 1.2;" title="Case Approved Date">
-                                            <i class="fas fa-check-circle mr-1 text-success"></i> {{ $appDate ? $appDate->format('d M, Y') : 'Approved' }}
-                                        </div>
-                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
-                                            Init: {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
+                                    {{-- Open: the moment I sent this case on to the next desk --}}
+                                    @php $sentAt = $stageDates->sent($p->pcs_id, $p->pcs_date); @endphp
+                                    <div class="text-primary font-weight-bold rajdhani" style="font-size: 11.5px; line-height: 1.2;" title="Forwarded by you{{ $sentAt ? ' on ' . $sentAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-paper-plane mr-1 text-primary"></i> {{ $sentAt ? $sentAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($isApproved && $appDate)
+                                        <div class="text-success font-weight-bold" style="font-size: 10px; line-height: 1.3;" title="Case Approved Date">
+                                            <i class="fas fa-check-circle mr-1"></i> Approved {{ $appDate->format('d M, Y') }}
                                         </div>
                                     @else
-                                        <div class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                            {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
                                         </div>
                                     @endif
                                 </td>
@@ -580,7 +591,7 @@
                                 <th style="width: 65px; text-align: center;"><i class="fas fa-eye mr-1"></i> View</th>
                                 <th>Title / Description</th>
                                 <th style="width: 130px;">Project</th>
-                                <th style="width: 130px;">Date</th>
+                                <th style="width: 130px;" title="When the last action was taken">Closed On</th>
                                 <th style="width: 135px; text-align: right;">Amount</th>
                                 <th style="width: 155px; text-align: center;">Status</th>
                                 @if($isFinance || $isDivision)
@@ -631,18 +642,14 @@
                                     @endif
                                 </td>
                                 <td style="white-space: nowrap;">
-                                    @if($appDate)
-                                        <div class="text-success font-weight-bold rajdhani" style="font-size: 12.5px; color: #16a34a !important; line-height: 1.2;" title="Case Approved Date">
-                                            <i class="fas fa-check-circle mr-1 text-success"></i> {{ $appDate->format('d M, Y') }}
-                                        </div>
-                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
-                                            Init: {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
-                                        </div>
-                                    @else
-                                        <div class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                            {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
-                                        </div>
-                                    @endif
+                                    {{-- Close: the last action taken on this case --}}
+                                    @php $closedAt = $stageDates->closed($p->pcs_id, $p->pcs_date); @endphp
+                                    <div class="text-success font-weight-bold rajdhani" style="font-size: 12.5px; color: #16a34a !important; line-height: 1.2;" title="Final action{{ $closedAt ? ' on ' . $closedAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-check-circle mr-1 text-success"></i> {{ $closedAt ? $closedAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                        Init: {{ \Carbon\Carbon::parse($p->pcs_date)->format('d M, Y') }}
+                                    </div>
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($p->display_price) }}</div>

@@ -43,8 +43,17 @@ class ContractCaseController extends Controller
             return in_array($stage, ['Fulfilled', 'Not Approved', 'Cancelled'])
                 || in_array($c->ctc_status, ['Fulfilled', 'Closed', 'Rejected', 'Not Approved', 'Cancelled']);
         });
+        // Per-tab dates: when the case reached me (Pending), when I sent it on
+        // (Open) and when it was finally acted on (Close).
+        $stageDates = app(\App\Services\CaseStageDateService::class)->for(
+            'contract_case',
+            collect($actionReqCases)->pluck('ctc_id')
+                ->merge(collect($initiatedCases)->pluck('ctc_id'))
+                ->merge(collect($completedCases)->pluck('ctc_id'))
+        );
 
-        return view('md.contract-cases.index', compact('cases', 'actionReqCases', 'initiatedCases', 'completedCases'));
+
+        return view('md.contract-cases.index', compact('stageDates', 'cases', 'actionReqCases', 'initiatedCases', 'completedCases'));
     }
 
     public function show($id)

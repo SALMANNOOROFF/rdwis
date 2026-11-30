@@ -198,11 +198,6 @@
                 </div>
             </div>
         @endforeach
-
-        {{-- HR Policy Forms Section (Policy 2026) --}}
-        @if($module === 'ctc')
-            @include('.attachments-forms-section', ['caseId' => $objectId])
-        @endif
     </div>
 </div>
 

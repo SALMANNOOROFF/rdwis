@@ -179,7 +179,17 @@ class GenericCaseController extends Controller
         $openCount = $open->count();
         $closedCount = $closed->count();
 
+        // Per-tab dates: when the case reached me (Pending), when I sent it on
+        // (Open) and when it was finally acted on (Close).
+        $stageDates = app(\App\Services\CaseStageDateService::class)->for(
+            'generic_case',
+            collect($pending)->pluck('gcs_id')
+                ->merge(collect($open)->pluck('gcs_id'))
+                ->merge(collect($closed)->pluck('gcs_id'))
+        );
+
         return view('cases.index', [
+            'stageDates'          => $stageDates,
             'pending'             => $pending,
             'open'                => $open,
             'closed'              => $closed,
@@ -267,20 +277,14 @@ class GenericCaseController extends Controller
         // AND only when the case is currently held by them
         $canEditCaseDetails = $isCurrentHolder && ($isInitiator || $isDraft || ($user && method_exists($user, 'isDivision') && $user->isDivision()));
 
-        // Continuous Paragraph Numbering for movements & next remark
+        // Continuous Paragraph Numbering for movements & next remark. Only main
+        // paragraphs advance the count - sub-points (a, b, c) and wrapped lines belong
+        // to the paragraph above them (App\Support\MinuteParagraphs).
         $allMovementsAsc = $case->movements->where('gcm_action', '!=', 'Initiated')->sortBy('gcm_dtg');
         $currentParaNum = 1;
         foreach ($allMovementsAsc as $m) {
             $m->para_number = $currentParaNum;
-            $raw = trim($m->gcm_remarks ?? '');
-            if (!empty($raw)) {
-                $lines = explode("\n", $raw);
-                $c = 0;
-                foreach ($lines as $l) {
-                    if (!empty(trim($l))) $c++;
-                }
-                $currentParaNum += max(1, $c);
-            }
+            $currentParaNum += max(1, \App\Support\MinuteParagraphs::count($m->gcm_remarks));
         }
         $nextRemarkNumber = $currentParaNum;
 

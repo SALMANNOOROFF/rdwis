@@ -308,7 +308,7 @@
                                 <th style="width: 50px; text-align: center;">Type</th>
                                 <th>Candidate / Employee Details</th>
                                 <th style="width: 170px;">Project</th>
-                                <th style="width: 110px;">Date</th>
+                                <th style="width: 110px;" title="When this case reached you">Received</th>
                                 <th style="width: 140px; text-align: right;">Proposed Salary</th>
                                 <th style="width: 160px; text-align: center;">Status</th>
                             </tr>
@@ -339,8 +339,17 @@
                                     <div class="font-weight-bold text-dark" style="font-size: 12.5px;">{{ $p->project_code }}</div>
                                     <div class="text-ref text-truncate" style="max-width: 170px;">{{ $p->division_name }}</div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Received by you --}}
+                                    @php $stageAt = $stageDates->received($p->ctc_id, $p->ctc_date); @endphp
+                                    <div class="text-dark font-weight-bold rajdhani" style="font-size: 12px; line-height: 1.2;" title="Received by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-inbox mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($p->ctc_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($p->ctc_newsalary) }}</div>
@@ -398,7 +407,7 @@
                                 <th style="width: 50px; text-align: center;">Type</th>
                                 <th>Candidate Details</th>
                                 <th style="width: 170px;">Project</th>
-                                <th style="width: 110px;">Date</th>
+                                <th style="width: 110px;" title="When you sent this case on">Sent On</th>
                                 <th style="width: 140px; text-align: right;">Proposed Salary</th>
                                 <th style="width: 160px; text-align: center;">Status</th>
                             </tr>
@@ -429,8 +438,17 @@
                                     <div class="font-weight-bold text-dark" style="font-size: 12.5px;">{{ $p->project_code }}</div>
                                     <div class="text-ref text-truncate" style="max-width: 170px;">{{ $p->division_name }}</div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Forwarded by you --}}
+                                    @php $stageAt = $stageDates->sent($p->ctc_id, $p->ctc_date); @endphp
+                                    <div class="text-primary font-weight-bold rajdhani" style="font-size: 12px; line-height: 1.2;" title="Forwarded by you{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-paper-plane mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($p->ctc_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($p->ctc_newsalary) }}</div>
@@ -488,7 +506,7 @@
                                 <th style="width: 50px; text-align: center;">Type</th>
                                 <th>Candidate Details</th>
                                 <th style="width: 170px;">Project</th>
-                                <th style="width: 110px;">Date</th>
+                                <th style="width: 110px;" title="When the last action was taken">Closed On</th>
                                 <th style="width: 140px; text-align: right;">Final Salary</th>
                                 <th style="width: 160px; text-align: center;">Status</th>
                             </tr>
@@ -519,8 +537,17 @@
                                     <div class="font-weight-bold text-dark" style="font-size: 12.5px;">{{ $p->project_code }}</div>
                                     <div class="text-ref text-truncate" style="max-width: 170px;">{{ $p->division_name }}</div>
                                 </td>
-                                <td class="text-muted small font-weight-bold rajdhani" style="font-size: 11.5px;">
-                                    {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                <td style="white-space: nowrap;">
+                                    {{-- Final action --}}
+                                    @php $stageAt = $stageDates->closed($p->ctc_id, $p->ctc_date); @endphp
+                                    <div class="text-success font-weight-bold rajdhani" style="font-size: 12px; line-height: 1.2;" title="Final action{{ $stageAt ? ' on ' . $stageAt->format('d M, Y H:i') : '' }}">
+                                        <i class="fas fa-check-circle mr-1"></i> {{ $stageAt ? $stageAt->format('d M, Y') : '—' }}
+                                    </div>
+                                    @if($stageDates->hasTrail($p->ctc_id))
+                                        <div class="text-muted font-weight-bold" style="font-size: 10px; line-height: 1;">
+                                            Init: {{ \Carbon\Carbon::parse($p->ctc_date ?? now())->format('d M, Y') }}
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="text-right">
                                     <div class="text-amount rajdhani">Rs. {{ number_format($p->ctc_newsalary) }}</div>
